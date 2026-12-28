@@ -51,6 +51,8 @@ pub struct VerifyOptions<'a> {
 #[derive(Debug, Deserialize)]
 struct JwtHeader {
     #[serde(default)]
+    alg: Option<String>,
+    #[serde(default)]
     kid: Option<String>,
 }
 
@@ -73,7 +75,10 @@ pub fn verify(token: &str, opts: &VerifyOptions<'_>) -> Result<Claims, &'static 
         .decode(head)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(JwtHeader { kid: None });
+        .ok_or("invalid jwt header")?;
+    if header.alg.as_deref() != Some("EdDSA") {
+        return Err("unsupported algorithm");
+    }
 
     let signed_input = format!("{head}.{body}");
 
@@ -118,6 +123,9 @@ pub fn verify(token: &str, opts: &VerifyOptions<'_>) -> Result<Claims, &'static 
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    if claims.iat > now + 300 {
+        return Err("token issued in the future");
+    }
     let in_fallback = match (claims.fallback_until, opts.release_date) {
         (Some(cutoff), Some(rel)) => rel <= cutoff,
         _ => false,

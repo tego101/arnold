@@ -2,6 +2,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { Hono } from "hono";
 import * as z from "zod";
 import { b64url, deriveKey, hashKey, sha256 } from "./crypto";
+import { checkRateLimit } from "./events";
 import type { Env } from "./index";
 
 type Token = { id: number; name: string; can_write: number };
@@ -196,11 +197,21 @@ const tidyMachine = (m: Record<string, unknown>) => ({
 });
 
 export const mcp = new Hono<{ Bindings: Env }>().all("/", async (c) => {
+  c.header("Cache-Control", "no-store");
   const given = c.req.header("authorization")?.match(/^Bearer (.+)$/i)?.[1] ?? "";
   const token = await c.env.DB.prepare(
     "UPDATE ai_tokens SET last_used = unixepoch() WHERE token_hash = ? AND revoked_at IS NULL RETURNING id, name, can_write",
   ).bind(await sha256(given)).first<Token>();
   if (!token) {
+    const rlEnabled = c.env.RATE_LIMIT_PER_MIN === undefined || Number(c.env.RATE_LIMIT_PER_MIN) > 0;
+    if (rlEnabled) {
+      const ip = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+      const rl = await checkRateLimit(c.env.DB, `auth_fail:mcp:${ip}`, 20, 300);
+      if (!rl.allowed) {
+        c.header("Retry-After", String(Math.max(1, rl.resetAt - Math.floor(Date.now() / 1000))));
+        return c.json({ error: "rate_limited", message: "Too many failed authentication attempts" }, 429);
+      }
+    }
     c.header("WWW-Authenticate", "Bearer");
     return c.json({ error: "unauthorized", message: "Create an AI token on Arnold's admin page" }, 401);
   }

@@ -13,8 +13,9 @@ Stripe handles the payments. Arnold handles the keys.
 
 [![CI](https://github.com/tego101/arnold/actions/workflows/ci.yml/badge.svg)](https://github.com/tego101/arnold/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0a5c40.svg)](LICENSE)
+[![Live Demo](https://img.shields.io/badge/demo-arnold.tego.dev-111210.svg)](https://arnold.tego.dev/demo)
 
-[Quick start](#quick-start) · [Add it to your app](#add-it-to-your-app) · [Use it from Claude](#manage-it-from-an-ai-app) · [API](docs/api.md) · [Stripe](docs/stripe.md)
+[**Live Demo**](https://arnold.tego.dev/demo) · [Quick start](#quick-start) · [Add it to your app](#add-it-to-your-app) · [Use it from Claude](#manage-it-from-an-ai-app) · [API](docs/api.md) · [Stripe](docs/stripe.md)
 
 </div>
 
@@ -32,6 +33,14 @@ You built an app and want to sell it. Arnold issues a key when someone pays, lim
 - **Customers help themselves:** they can see their license and free up an old machine at `/portal`.
 - **Manage it by chatting:** connect Claude Code or another MCP app. Creating or suspending a license waits for your approval.
 - **Small:** one Cloudflare Worker and one D1 database. Low-volume use fits Cloudflare's free plan.
+
+## Live demo
+
+Try Arnold without deploying anything at **[arnold.tego.dev/demo](https://arnold.tego.dev/demo)**:
+
+- Mint a 24-hour sandbox license for `demo-app` in **node-locked**, **floating**, **trial**, or **offline `.lic`** mode.
+- Activate, heartbeat, and deactivate machines live and verify the returned **Ed25519 JWT** offline right in your browser.
+- Test **metered quotas** (`5 api_calls / month`), **release & perpetual fallback gating**, the **[Customer Portal](https://arnold.tego.dev/portal)**, and the **[OpenAPI 3.1 spec](https://arnold.tego.dev/v1/openapi.json)**.
 
 ## Quick start
 

@@ -84,10 +84,12 @@ func VerifyWithOptions(token string, opts VerifyOptions) (*Claims, error) {
 	}
 
 	var hdr struct {
+		Alg string `json:"alg"`
 		Kid string `json:"kid"`
 	}
-	if rawHead, err := base64.RawURLEncoding.DecodeString(head); err == nil {
-		_ = json.Unmarshal(rawHead, &hdr)
+	rawHead, err := base64.RawURLEncoding.DecodeString(head)
+	if err != nil || json.Unmarshal(rawHead, &hdr) != nil || hdr.Alg != "EdDSA" {
+		return nil, ErrInvalid
 	}
 
 	// Try matching kid first, then remaining keys.
@@ -135,6 +137,9 @@ func VerifyWithOptions(token string, opts VerifyOptions) (*Claims, error) {
 	}
 
 	now := time.Now().Unix()
+	if c.IssuedAt > now+300 {
+		return nil, ErrInvalid
+	}
 	inFallback := c.FallbackUntil > 0 && opts.ReleaseDate > 0 && opts.ReleaseDate <= c.FallbackUntil
 	if c.FallbackOnly {
 		if c.ExpiresAt <= now || !inFallback {

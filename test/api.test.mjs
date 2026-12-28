@@ -457,3 +457,81 @@ test("D1 rate limiter returns 429 when limit is exceeded", async () => {
     await limited.stop();
   }
 });
+
+test("security hardening: headers, SSRF protection, payload cap, alg confusion, and auth brute-force limit", async () => {
+  // Security headers on responses & CSP on /success
+  const home = await s.send("/");
+  assert.equal(home.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(home.headers.get("x-frame-options"), "DENY");
+  assert.equal(home.headers.get("referrer-policy"), "no-referrer");
+  assert.ok(home.headers.get("permissions-policy"));
+  const success = await s.send("/success");
+  assert.match(success.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+
+  // SSRF blocked on webhook creation and release download URLs
+  for (const badUrl of [
+    "http://hooks.test/plain",
+    "https://127.0.0.1/hook",
+    "https://localhost/hook",
+    "https://169.254.169.254/latest/meta-data",
+    "https://10.0.0.1/internal",
+    "https://192.168.1.1/router",
+    "https://user:pass@hooks.test/creds",
+    "https://[::1]/loopback",
+  ]) {
+    assert.equal((await s.adminApi("webhooks", "", "POST", { url: badUrl })).status, 400, badUrl);
+  }
+  assert.equal((await s.adminApi("releases", "", "POST", { product: "sec", version: "1.0", download_url: "javascript:alert(1)" })).status, 400);
+
+  // Oversized payload rejected with 413
+  const huge = await fetch(s.url + "/v1/activate", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ key: "x".repeat(70_000), product: "my-app", machine_id: "m" }),
+  });
+  assert.equal(huge.status, 413);
+
+  // JWT alg:none rejected by client verifier
+  const fakeHead = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const fakeBody = Buffer.from(JSON.stringify({ sub: "1", product: "my-app", machine: "pc", exp: 9e9 })).toString("base64url");
+  assert.equal(await verify(`${fakeHead}.${fakeBody}.`, { publicKey: s.publicKey, product: "my-app", machineId: "pc" }), null);
+
+  // Failed admin auth brute-force rate limit triggers 429 after 20 failures
+  const rlServer = await start({ bindings: { RATE_LIMIT_PER_MIN: "120" } });
+  try {
+    let lastStatus = 0;
+    for (let i = 0; i < 21; i++) {
+      const r = await rlServer.send("/testslug/admin/api/licenses", "GET", undefined, { authorization: "Bearer wrong" });
+      lastStatus = r.status;
+    }
+    assert.equal(lastStatus, 429);
+  } finally {
+    await rlServer.stop();
+  }
+});
+
+test("demo mode is 404 by default and works end-to-end when DEMO_MODE=1", async () => {
+  assert.equal((await s.send("/demo")).status, 404);
+  assert.equal((await s.send("/v1/demo/issue", "POST", { mode: "node_locked" })).status, 404);
+
+  const demoSrv = await start({ bindings: { DEMO_MODE: "1" } });
+  try {
+    const home = await demoSrv.send("/");
+    assert.match(home.text, /Try Live Demo/);
+    assert.equal((await demoSrv.send("/demo")).status, 200);
+
+    const issued = await demoSrv.send("/v1/demo/issue", "POST", { mode: "offline" });
+    assert.equal(issued.status, 201);
+    assert.equal(issued.json.product, "demo-app");
+    assert.ok(issued.json.offline_file);
+    assert.ok(await verify(issued.json.offline_file, { publicKey: demoSrv.publicKey, product: "demo-app", machineId: "any-box", feature: "ai" }));
+
+    const rel = await checkRelease(demoSrv.url, { key: issued.json.key, product: "demo-app", currentVersion: "1.0.0" });
+    assert.equal(rel.eligible_latest.version, "2.1.0-pro");
+
+    const usage = await recordUsage(demoSrv.url, { key: issued.json.key, product: "demo-app", metric: "api_calls", amount: 1 });
+    assert.deepEqual([usage.used, usage.limit], [1, 5]);
+  } finally {
+    await demoSrv.stop();
+  }
+});

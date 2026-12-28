@@ -40,6 +40,7 @@ export async function verify(token, { publicKey, publicKeys, product, machineId,
     if (parts.length !== 3) return null;
     const [head, body, sig] = parts;
     const header = JSON.parse(text(head));
+    if (header.alg !== "EdDSA") return null;
     const candidates = normalizeKeys(publicKey, publicKeys);
     if (!candidates.length) return null;
 
@@ -65,6 +66,7 @@ export async function verify(token, { publicKey, publicKeys, product, machineId,
     if (claims.machine !== "*" && claims.machine !== machineId) return null;
 
     const nowSec = Date.now() / 1000;
+    if (typeof claims.exp !== "number" || (typeof claims.iat === "number" && claims.iat > nowSec + 300)) return null;
     const rel = toUnix(releaseDate);
     const inFallbackWindow = Boolean(claims.fallback_until && rel !== null && rel <= claims.fallback_until);
 

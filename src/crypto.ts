@@ -8,14 +8,25 @@ export const b64url = (data: ArrayBuffer | Uint8Array | string) => {
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 };
 
+export async function sha256Bytes(text: string): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+}
+
 export async function sha256(text: string) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text)));
+  const digest = await sha256Bytes(text);
   return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Hashing both sides first makes the comparison safe against timing attacks. */
-export async function secretEquals(a: string, b: string) {
-  return (await sha256(a)) === (await sha256(b));
+/**
+ * Constant-time comparison of two secrets.
+ * Hashes both sides to fixed 32-byte SHA-256 digests first (preventing length leaks),
+ * then compares every byte without short-circuiting.
+ */
+export async function secretEquals(a: string, b: string): Promise<boolean> {
+  const [da, db] = await Promise.all([sha256Bytes(a), sha256Bytes(b)]);
+  let diff = 0;
+  for (let i = 0; i < da.length; i++) diff |= da[i] ^ db[i];
+  return diff === 0;
 }
 
 /** Same source + version, same key: we can show a key again without ever storing it. */

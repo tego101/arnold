@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Live Demo — Arnold</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style nonce="__NONCE__">
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f3ef, #0e100f);
+    --surface: light-dark(#ffffff, #141715);
+    --hover: light-dark(#eae8e1, #1b1f1c);
+    --line: light-dark(#d2d0c8, #282c29);
+    --ink: light-dark(#111210, #ecebe6);
+    --dim: light-dark(#5b5d58, #8c9088);
+    --accent: light-dark(#0a5c40, #4fd1a1);
+    --on-accent: light-dark(#ffffff, #071912);
+    --bad: light-dark(#b3261e, #ff7b72);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "Helvetica Neue", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; border-radius: 0 !important; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+  main { max-width: 960px; margin: 0 auto; padding: 36px 24px 72px; }
+
+  header { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 2px solid var(--ink); margin-bottom: 32px; flex-wrap: wrap; }
+  header h1 { font: 700 15px/1 var(--sans); letter-spacing: 0.14em; text-transform: uppercase; margin: 0 auto 0 0; }
+  nav { display: flex; gap: 16px; font: 600 12px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.08em; }
+  nav a { color: var(--ink); text-decoration: none; }
+  nav a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+
+  h2 { font-size: 22px; letter-spacing: -0.02em; margin: 0 0 8px; }
+  h3 { font: 600 11px/1.2 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); margin: 28px 0 10px; }
+  .lead { color: var(--dim); margin: 0 0 24px; max-width: 66ch; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; border-top: 1px solid var(--ink); padding-top: 20px; margin-top: 20px; }
+
+  input, select, button {
+    font: inherit; color: inherit; background: var(--surface);
+    border: 1px solid var(--line); padding: 7px 11px; appearance: none;
+  }
+  select {
+    padding-right: 26px;
+    background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%);
+    background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%;
+    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+  }
+  input:focus, select:focus { outline: none; border-color: var(--ink); }
+  button { cursor: pointer; font-weight: 500; transition: background-color 100ms linear, color 100ms linear, border-color 100ms linear; }
+  button:hover { background: var(--hover); border-color: var(--ink); }
+  button.primary { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.danger { color: var(--bad); background: transparent; }
+  button.danger:hover { background: var(--bad); border-color: var(--bad); color: #fff; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  code, pre {
+    display: block; font: 12.5px/1.5 var(--mono); padding: 12px;
+    background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+    overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0;
+  }
+  .badge {
+    display: inline-block; padding: 2px 7px; border: 1px solid var(--line);
+    font: 600 11px/1.2 var(--mono); letter-spacing: 0.05em; text-transform: uppercase;
+  }
+  .badge.ok { border-color: var(--accent); color: var(--accent); }
+  .badge.bad { border-color: var(--bad); color: var(--bad); }
+  .dim { color: var(--dim); }
+  .logo { background: light-dark(transparent, #f4f3ef); display: block; }
+  [role=alert] { color: var(--bad); margin: 8px 0 0; min-height: 1.4em; font-size: 13px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <header>
+    <img class="logo" src="/logo.png" alt="" width="34" height="34">
+    <h1>Arnold Demo</h1>
+    <nav>
+      <a href="/">Home</a>
+      <a href="/portal">Portal</a>
+      <a href="/v1/openapi.json">OpenAPI</a>
+      <a href="/.well-known/jwks.json">JWKS</a>
+    </nav>
+  </header>
+
+  <h2>Interactive Licensing Sandbox</h2>
+  <p class="lead">
+    Mint a real 24-hour sandbox license for <strong>demo-app</strong>, activate machines, verify Ed25519 tokens offline
+    right in your browser via Web Crypto, test metered quotas, and check release gating.
+  </p>
+
+  <div class="row">
+    <select id="mode" aria-label="Licensing method">
+      <option value="node_locked">Node-locked (2 seats)</option>
+      <option value="floating">Floating lease (1 seat, 120s TTL)</option>
+      <option value="trial">Trial (plan: trial)</option>
+      <option value="offline">Offline .lic (wildcard *)</option>
+    </select>
+    <button class="primary" id="issue">Mint 24h Demo License</button>
+    <a id="open-portal" href="/portal" style="margin-left:auto;color:var(--accent);font:600 12px var(--mono);text-transform:uppercase;letter-spacing:0.06em" hidden>Open in Portal →</a>
+  </div>
+  <p role="alert" id="err"></p>
+
+  <div id="workspace" hidden>
+    <h3>1. Issued License Key</h3>
+    <code id="key-out" style="font-size:16px;user-select:all"></code>
+    <div class="row" id="key-meta"></div>
+
+    <div class="grid">
+      <div>
+        <h3 style="margin-top:0">2. Machine Activation &amp; Seats</h3>
+        <div class="row">
+          <input id="machine" value="laptop-alpha" aria-label="Machine ID" style="flex:1">
+          <button class="primary" id="btn-activate">Activate</button>
+          <button id="btn-heartbeat">Heartbeat</button>
+          <button class="danger" id="btn-deactivate">Deactivate</button>
+        </div>
+        <p class="dim" style="font-size:13px;margin:8px 0 0">
+          Tip: change the machine ID to <code>laptop-beta</code> or <code>laptop-gamma</code> to hit the seat limit (<code>409 limit_reached</code>).
+        </p>
+
+        <h3>3. Metered Quota (5 api_calls / month)</h3>
+        <div class="row">
+          <button id="btn-usage">Record +1 api_calls</button>
+          <button id="btn-usage-check">Check usage</button>
+          <span id="usage-badge" class="badge">Not checked</span>
+        </div>
+
+        <h3>4. Release &amp; Fallback Gating</h3>
+        <div class="row">
+          <button id="btn-release">Check eligible release</button>
+          <span id="rel-badge" class="badge">Not checked</span>
+        </div>
+      </div>
+
+      <div>
+        <h3 style="margin-top:0">Offline Ed25519 Verification <span id="verify-badge" class="badge">Waiting</span></h3>
+        <pre id="claims-out">Activate a machine (or mint an offline .lic) to inspect &amp; verify the Ed25519 JWT offline.</pre>
+        <h3>Last API Response</h3>
+        <pre id="resp-out">{}</pre>
+      </div>
+    </div>
+  </div>
+</main>
+<script type="module" nonce="__NONCE__">
+const $ = (id) => document.getElementById(id);
+const b64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+let demo = null;
+let pubKeyX = null;
+
+async function getPublicKey() {
+  if (pubKeyX) return pubKeyX;
+  const r = await fetch("/v1/public-key");
+  const j = await r.json();
+  pubKeyX = j.x;
+  return pubKeyX;
+}
+
+async function verifyOffline(token, machineId) {
+  const badge = $("verify-badge");
+  try {
+    const [h, b, s] = token.split(".");
+    const header = JSON.parse(new TextDecoder().decode(b64(h)));
+    if (header.alg !== "EdDSA") throw new Error("Bad alg");
+    const x = await getPublicKey();
+    const key = await crypto.subtle.importKey("jwk", { kty: "OKP", crv: "Ed25519", x }, { name: "Ed25519" }, false, ["verify"]);
+    const ok = await crypto.subtle.verify("Ed25519", key, b64(s), new TextEncoder().encode(`${h}.${b}`));
+    const claims = JSON.parse(new TextDecoder().decode(b64(b)));
+    const machineOk = claims.machine === "*" || claims.machine === machineId;
+    const valid = ok && machineOk && claims.exp > Date.now() / 1000;
+    badge.className = "badge " + (valid ? "ok" : "bad");
+    badge.textContent = valid ? `Ed25519 Verified (kid: ${header.kid})` : "Invalid";
+    $("claims-out").textContent = JSON.stringify({ header, claims }, null, 2);
+  } catch (e) {
+    badge.className = "badge bad";
+    badge.textContent = "Verify failed";
+    $("claims-out").textContent = String(e.message || e);
+  }
+}
+
+async function callApi(path, body) {
+  $("err").textContent = "";
+  const r = await fetch(path, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({ message: "Unreadable response" }));
+  $("resp-out").textContent = `HTTP ${r.status}\n` + JSON.stringify(data, null, 2);
+  if (!r.ok) $("err").textContent = `${data.error || r.status}: ${data.message || "Request failed"}`;
+  return { ok: r.ok, status: r.status, data };
+}
+
+$("issue").onclick = async () => {
+  const res = await callApi("/v1/demo/issue", { mode: $("mode").value });
+  if (!res.ok) return;
+  demo = res.data;
+  $("workspace").hidden = false;
+  $("open-portal").hidden = false;
+  $("key-out").textContent = demo.key;
+  $("key-meta").innerHTML = "";
+  for (const text of [
+    `mode: ${demo.mode}`, `plan: ${demo.plan}`, `seats: ${demo.max_machines}`,
+    `features: ${demo.features.join(", ")}`, "expires in 24h",
+  ]) {
+    const s = document.createElement("span");
+    s.className = "badge"; s.textContent = text;
+    $("key-meta").append(s);
+  }
+  $("usage-badge").className = "badge"; $("usage-badge").textContent = "0 / 5 used";
+  $("rel-badge").className = "badge"; $("rel-badge").textContent = "Not checked";
+  if (demo.offline_file) {
+    await verifyOffline(demo.offline_file, $("machine").value.trim());
+  } else {
+    $("verify-badge").className = "badge"; $("verify-badge").textContent = "Waiting";
+    $("claims-out").textContent = "Click Activate to issue & verify an Ed25519 JWT offline.";
+  }
+};
+
+$("btn-activate").onclick = async () => {
+  if (!demo) return;
+  const m = $("machine").value.trim() || "laptop-alpha";
+  const res = await callApi("/v1/activate", { key: demo.key, product: demo.product, machine_id: m, name: m });
+  if (res.ok && res.data.token) await verifyOffline(res.data.token, m);
+};
+
+$("btn-heartbeat").onclick = async () => {
+  if (!demo) return;
+  const m = $("machine").value.trim() || "laptop-alpha";
+  const res = await callApi("/v1/heartbeat", { key: demo.key, product: demo.product, machine_id: m });
+  if (res.ok && res.data.token) await verifyOffline(res.data.token, m);
+};
+
+$("btn-deactivate").onclick = async () => {
+  if (!demo) return;
+  const m = $("machine").value.trim() || "laptop-alpha";
+  await callApi("/v1/deactivate", { key: demo.key, product: demo.product, machine_id: m });
+};
+
+$("btn-usage").onclick = async () => {
+  if (!demo) return;
+  const res = await callApi("/v1/usage", { key: demo.key, product: demo.product, metric: "api_calls", amount: 1 });
+  const b = $("usage-badge");
+  if (res.ok) { b.className = "badge ok"; b.textContent = `${res.data.used} / ${res.data.limit} used`; }
+  else { b.className = "badge bad"; b.textContent = "Quota exceeded (429)"; }
+};
+
+$("btn-usage-check").onclick = async () => {
+  if (!demo) return;
+  const res = await callApi("/v1/usage", { key: demo.key, product: demo.product, metric: "api_calls", check_only: true });
+  if (res.ok) { $("usage-badge").className = "badge ok"; $("usage-badge").textContent = `${res.data.used} / ${res.data.limit} used`; }
+};
+
+$("btn-release").onclick = async () => {
+  if (!demo) return;
+  const res = await callApi("/v1/releases/check", { key: demo.key, product: demo.product, current_version: "1.0.0" });
+  if (res.ok) {
+    const b = $("rel-badge");
+    b.className = "badge ok";
+    b.textContent = `Eligible: ${res.data.eligible_latest?.version ?? "none"} (latest: ${res.data.latest?.version})`;
+  }
+};
+</script>
+</html>

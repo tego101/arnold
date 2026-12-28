@@ -5,8 +5,9 @@ import Stripe from "stripe";
 import adminPage from "./admin.html";
 import { aiAdmin, mcp } from "./ai";
 import { b64url, deriveKey, hashKey, publicJwks, secretEquals, signJwt } from "./crypto";
-import { checkRateLimit, recordEvent, sendWebhook } from "./events";
+import { checkRateLimit, isSafeExternalUrl, recordEvent, sendWebhook } from "./events";
 import homePage from "./home.html";
+import demoPage from "./demo.html";
 import { openApiSpec } from "./openapi";
 import portalPage from "./portal.html";
 import { fulfill, handleEvent, stripeClient } from "./stripe";
@@ -21,6 +22,8 @@ export interface Env {
   TRIAL_PRODUCTS?: string; // Optional JSON map: { "my-app": { days: 14, plan: "trial", features: ["pro"], max_machines: 1 } }
   TRIAL_DAYS?: string; // Optional default trial days when TRIAL_PRODUCTS is not set
   RATE_LIMIT_PER_MIN?: string; // Optional per-IP rate limit per minute on public POST endpoints (default 120, "0" disables)
+  CORS_ORIGIN?: string; // Optional allowed CORS origin(s) for /v1/* (default "*")
+  DEMO_MODE?: string; // Set to "1" to enable the public interactive /demo sandbox
   KEY_SECRET: string;
   ADMIN_TOKEN: string;
   ADMIN_PATH: string; // the admin page lives at /<ADMIN_PATH>/admin
@@ -49,8 +52,38 @@ const DEFAULT_RATE_LIMIT = 120;
 
 const app = new Hono<{ Bindings: Env }>();
 const now = () => Math.floor(Date.now() / 1000);
-const fail = (c: C, status: 400 | 401 | 403 | 404 | 409 | 429, error: string, message: string) =>
+const fail = (c: C, status: 400 | 401 | 403 | 404 | 409 | 413 | 429, error: string, message: string) =>
   c.json({ error, message }, status);
+
+const MAX_JSON_BYTES = 65_536;
+const MAX_WEBHOOK_BYTES = 262_144;
+
+function clientIp(c: C): string {
+  return c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
+}
+
+function positiveId(raw: string | undefined): number | null {
+  if (!raw || !/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+// Global security headers & payload size guard.
+app.use("*", async (c, next) => {
+  const maxBytes = c.req.path === "/webhook" ? MAX_WEBHOOK_BYTES : MAX_JSON_BYTES;
+  const cl = Number(c.req.header("content-length"));
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    return fail(c, 413, "payload_too_large", "Request body is too large");
+  }
+  await next();
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Referrer-Policy", "no-referrer");
+  c.header("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()");
+  if (c.req.url.startsWith("https://")) {
+    c.header("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+});
 
 function execCtx(c: C) {
   try { return c.executionCtx; } catch { return undefined; }
@@ -109,24 +142,111 @@ app.get("/", (c) => {
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   c.header("Content-Security-Policy",
     `default-src 'none'; style-src 'nonce-${nonce}'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'`);
-  return c.html(homePage.replaceAll("__NONCE__", nonce));
+  const demoBanner = c.env.DEMO_MODE === "1"
+    ? '<a class="btn primary" href="/demo">Try Live Demo</a>'
+    : '<a class="btn primary" href="/portal">Customer Portal</a>';
+  const portalSecondary = c.env.DEMO_MODE === "1"
+    ? '<a class="btn" href="/portal">Customer Portal</a>'
+    : "";
+  return c.html(
+    homePage
+      .replaceAll("__NONCE__", nonce)
+      .replace("__PRIMARY_CTA__", demoBanner)
+      .replace("__SECONDARY_PORTAL__", portalSecondary),
+  );
+});
+
+app.get("/demo", (c) => {
+  if (c.env.DEMO_MODE !== "1") return c.notFound();
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  c.header("Content-Security-Policy",
+    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
+  return c.html(demoPage.replaceAll("__NONCE__", nonce));
+});
+
+app.post("/v1/demo/issue", async (c) => {
+  if (c.env.DEMO_MODE !== "1") return fail(c, 404, "not_found", "Demo mode is not enabled");
+  const body = await readBody(c);
+  const rawMode = str(body.mode) ?? "node_locked";
+  const mode: LicenseMode = VALID_MODES.has(rawMode as LicenseMode) ? (rawMode as LicenseMode) : "node_locked";
+  const product = "demo-app";
+  const ts = now();
+
+  // Opportunistically clean up expired demo licenses and ensure demo releases exist.
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM licenses WHERE source_id LIKE 'demo:%' AND expires_at IS NOT NULL AND expires_at <= ?").bind(ts),
+    c.env.DB.prepare(
+      "INSERT OR IGNORE INTO releases (product, version, released_at, download_url, notes, required_plan) VALUES (?, '1.0.0', ?, 'https://arnold.tego.dev/demo#dl-1.0.0', 'Initial LTS release (included in perpetual fallback)', NULL)",
+    ).bind(product, ts - 86400 * 60),
+    c.env.DB.prepare(
+      "INSERT OR IGNORE INTO releases (product, version, released_at, download_url, notes, required_plan) VALUES (?, '2.0.0', ?, 'https://arnold.tego.dev/demo#dl-2.0.0', 'Major update with new engine', NULL)",
+    ).bind(product, ts - 86400 * 10),
+    c.env.DB.prepare(
+      "INSERT OR IGNORE INTO releases (product, version, released_at, download_url, notes, required_plan) VALUES (?, '2.1.0-pro', ?, 'https://arnold.tego.dev/demo#dl-2.1.0', 'Pro-tier AI workflows & team sync', 'pro')",
+    ).bind(product, ts - 86400),
+  ]);
+
+  const sourceId = `demo:${crypto.randomUUID()}`;
+  const key = await deriveKey(c.env.KEY_SECRET, sourceId);
+  const expiresAt = ts + 86400; // 24-hour sandbox license
+  const fallbackUntil = ts - 86400 * 30; // Between 1.0.0 and 2.0.0 to demonstrate perpetual fallback
+  const leaseSeconds = mode === "floating" ? 120 : null;
+  const maxMachines = mode === "floating" ? 1 : 2;
+  const plan = mode === "trial" ? "trial" : "pro";
+  const features = mode === "trial" ? ["sync"] : ["ai", "sync", "export"];
+  const quotas = { api_calls: { limit: 5, period: "monthly" as const } };
+
+  const created = await c.env.DB.prepare(
+    `INSERT INTO licenses (key_hash, source_id, product, email, max_machines, expires_at, notes,
+                           mode, plan, features, quotas, lease_seconds, fallback_until)
+     VALUES (?, ?, ?, 'demo@arnold.tego.dev', ?, ?, 'Interactive 24h demo license', ?, ?, ?, ?, ?, ?) RETURNING *`,
+  ).bind(
+    await hashKey(key), sourceId, product, maxMachines, expiresAt,
+    mode, plan, JSON.stringify(features), JSON.stringify(quotas), leaseSeconds, fallbackUntil,
+  ).first<License>();
+
+  let offlineFile: string | undefined;
+  if (mode === "offline" && created) {
+    const issued = await issueToken(c, created, "*", { offline: true, expOverride: expiresAt });
+    offlineFile = issued.token;
+  }
+
+  return c.json({
+    key,
+    product,
+    mode,
+    plan,
+    features,
+    quotas,
+    max_machines: maxMachines,
+    lease_seconds: leaseSeconds,
+    expires_at: expiresAt,
+    fallback_until: fallbackUntil,
+    ...(offlineFile ? { offline_file: offlineFile } : {}),
+  }, 201);
 });
 
 app.get("/v1/openapi.json", (c) => c.json(openApiSpec(new URL(c.req.url).origin)));
 
 // ---------------------------------------------------------------- public API
 
-app.use("/v1/*", cors());
+app.use("/v1/*", async (c, next) => {
+  const origin = c.env.CORS_ORIGIN?.trim() || "*";
+  return cors({ origin })(c, next);
+});
 
 // Lightweight D1 rate limiting on public POST endpoints.
 app.use("/v1/*", async (c, next) => {
   if (c.req.method !== "POST") return next();
+  c.header("Cache-Control", "no-store");
   const configured = c.env.RATE_LIMIT_PER_MIN !== undefined ? Number(c.env.RATE_LIMIT_PER_MIN) : DEFAULT_RATE_LIMIT;
   if (!Number.isFinite(configured) || configured <= 0) return next();
-  const ip = c.req.header("cf-connecting-ip") ?? c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ?? "local";
-  const rl = await checkRateLimit(c.env.DB, `${c.req.path}:${ip}`, configured, 60);
-  c.header("X-RateLimit-Limit", String(configured));
-  c.header("X-RateLimit-Remaining", String(Math.max(0, configured - rl.count)));
+  const limit = (c.req.path === "/v1/trial" || c.req.path === "/v1/demo/issue") ? Math.min(configured, 10)
+    : c.req.path.startsWith("/v1/portal/") ? Math.min(configured, 30)
+    : configured;
+  const rl = await checkRateLimit(c.env.DB, `${c.req.path}:${clientIp(c)}`, limit, 60);
+  c.header("X-RateLimit-Limit", String(limit));
+  c.header("X-RateLimit-Remaining", String(Math.max(0, limit - rl.count)));
   c.header("X-RateLimit-Reset", String(rl.resetAt));
   if (!rl.allowed) {
     c.header("Retry-After", String(Math.max(1, rl.resetAt - now())));
@@ -135,8 +255,12 @@ app.use("/v1/*", async (c, next) => {
   return next();
 });
 
-app.get("/v1/public-key", async (c) => c.json(await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS)));
+app.get("/v1/public-key", async (c) => {
+  c.header("Cache-Control", "public, max-age=300");
+  return c.json(await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS));
+});
 app.get("/.well-known/jwks.json", async (c) => {
+  c.header("Cache-Control", "public, max-age=300");
   const { keys } = await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS);
   return c.json({ keys });
 });
@@ -606,10 +730,13 @@ app.get("/success", async (c) => {
           ${keys.map((k) => html`<p>${k.product}</p><code>${k.key}</code>`)}
           <p>Save your key somewhere safe. This page's address will also show it again, so keep the address private.</p>
           <p><a href="/portal">Manage machines &amp; billing →</a></p>`;
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  c.header("Content-Security-Policy",
+    `default-src 'none'; style-src 'nonce-${nonce}'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'`);
   return c.html(html`<!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width"><title>Your license - Arnold</title>
     <link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
-    <style>:root{color-scheme:light dark;--bg:light-dark(#f4f3ef,#0e100f);--surface:light-dark(#fff,#141715);
+    <style nonce="${nonce}">:root{color-scheme:light dark;--bg:light-dark(#f4f3ef,#0e100f);--surface:light-dark(#fff,#141715);
     --line:light-dark(#d2d0c8,#282c29);--ink:light-dark(#111210,#ecebe6);--dim:light-dark(#5b5d58,#8c9088);
     --accent:light-dark(#0a5c40,#4fd1a1)}*{box-sizing:border-box;border-radius:0!important}
     body{font:15px/1.5 "Helvetica Neue",ui-sans-serif,system-ui,sans-serif;background:var(--bg);color:var(--ink);
@@ -639,6 +766,14 @@ app.use("/:slug/admin/*", async (c, next) => {
 app.use("/:slug/admin/api/*", async (c, next) => {
   const given = c.req.header("authorization")?.replace(/^Bearer /, "") ?? "";
   if (!c.env.ADMIN_TOKEN || !(await secretEquals(given, c.env.ADMIN_TOKEN))) {
+    const rlEnabled = c.env.RATE_LIMIT_PER_MIN === undefined || Number(c.env.RATE_LIMIT_PER_MIN) > 0;
+    if (rlEnabled) {
+      const rl = await checkRateLimit(c.env.DB, `auth_fail:admin:${clientIp(c)}`, 20, 300);
+      if (!rl.allowed) {
+        c.header("Retry-After", String(Math.max(1, rl.resetAt - now())));
+        return fail(c, 429, "rate_limited", "Too many failed authentication attempts");
+      }
+    }
     return fail(c, 401, "unauthorized", "Admin token missing or wrong");
   }
   c.header("Cache-Control", "no-store");
@@ -971,7 +1106,9 @@ app.get("/:slug/admin/api/webhooks", async (c) => {
 app.post("/:slug/admin/api/webhooks", async (c) => {
   const body = await readBody(c);
   const url = str(body.url, 500);
-  if (!url || !/^https?:\/\//.test(url)) return fail(c, 400, "bad_request", "A valid http(s) url is required");
+  if (!url || !isSafeExternalUrl(url)) {
+    return fail(c, 400, "bad_request", "A valid public https:// url is required");
+  }
   const events = Array.isArray(body.events)
     ? body.events.filter((e): e is string => typeof e === "string" && e.trim().length > 0).map((e) => e.trim())
     : ["*"];
@@ -984,13 +1121,18 @@ app.post("/:slug/admin/api/webhooks", async (c) => {
 });
 
 app.patch("/:slug/admin/api/webhooks/:id", async (c) => {
-  const id = Number(c.req.param("id"));
+  const id = positiveId(c.req.param("id"));
+  if (!id) return fail(c, 400, "bad_request", "Invalid webhook id");
   const body = await readBody(c);
   const sets: string[] = [];
   const vals: unknown[] = [];
   if (typeof body.active === "boolean") { sets.push("active = ?"); vals.push(body.active ? 1 : 0); }
   if (Array.isArray(body.events)) { sets.push("events = ?"); vals.push(JSON.stringify(body.events)); }
-  if (typeof body.url === "string" && /^https?:\/\//.test(body.url.trim())) { sets.push("url = ?"); vals.push(body.url.trim()); }
+  if ("url" in body) {
+    const u = str(body.url, 500);
+    if (!u || !isSafeExternalUrl(u)) return fail(c, 400, "bad_request", "A valid public https:// url is required");
+    sets.push("url = ?"); vals.push(u);
+  }
   if (!sets.length) return fail(c, 400, "bad_request", "Nothing to change");
   const row = await c.env.DB.prepare(`UPDATE webhooks SET ${sets.join(", ")} WHERE id = ? RETURNING id`)
     .bind(...vals, id).first();
@@ -1026,6 +1168,9 @@ app.post("/:slug/admin/api/releases", async (c) => {
   if (!product || !version) return fail(c, 400, "bad_request", "product and version are required");
   const releasedAt = body.released_at !== undefined && Number.isInteger(body.released_at) ? (body.released_at as number) : now();
   const downloadUrl = str(body.download_url, 500);
+  if (downloadUrl && !isSafeExternalUrl(downloadUrl)) {
+    return fail(c, 400, "bad_request", "download_url must be a valid public https:// URL");
+  }
   const notes = typeof body.notes === "string" ? body.notes.slice(0, 4000) : "";
   const requiredPlan = str(body.required_plan, 100);
   try {

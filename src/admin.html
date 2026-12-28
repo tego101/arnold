@@ -461,6 +461,9 @@ $("off-gen").onclick = async () => {
   } catch (e) { $("d-error").textContent = e.message; }
 };
 $("d-close").onclick = () => $("dialog").close();
+$("dialog").onclose = () => { $("d-key").textContent = ""; };
+$("bulk-dialog").onclose = () => { $("bulk-out").textContent = ""; $("bulk-out").hidden = true; };
+$("wh-dialog").onclose = () => { $("wh-secret").textContent = ""; $("wh-secret-box").hidden = true; };
 $("new").onclick = () => fill(null);
 $("more").onclick = () => list(true);
 $("logout").onclick = () => { signOut(); $("login-error").textContent = ""; };

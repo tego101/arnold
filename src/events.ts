@@ -8,6 +8,51 @@ export async function hmacHex(secret: string, message: string): Promise<string> 
   return [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * Validates that an outbound URL is safe against SSRF:
+ * - Must use https://
+ * - Must not embed username/password credentials
+ * - Must not target localhost, loopback, link-local, metadata, or RFC1918 private IPs/hosts
+ */
+export function isSafeExternalUrl(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:") return false;
+  if (u.username || u.password) return false;
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host) return false;
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host === "metadata.google.internal"
+  ) {
+    return false;
+  }
+  // Block IPv6 loopback / unique-local / link-local
+  if (host.includes(":")) {
+    if (host === "::1" || host === "::" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("::ffff:")) {
+      return false;
+    }
+  }
+  // Block IPv4 loopback, private, link-local (AWS/GCP/Cloudflare metadata), CGNAT, and 0.0.0.0
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+  }
+  return true;
+}
+
 type WebhookRow = { id: number; url: string; secret: string; events: string };
 
 /**
@@ -40,6 +85,11 @@ export async function recordEvent(
 }
 
 export async function sendWebhook(env: Env, hook: Pick<WebhookRow, "id" | "url" | "secret">, payload: object): Promise<number> {
+  if (!isSafeExternalUrl(hook.url)) {
+    await env.DB.prepare("UPDATE webhooks SET last_status = 0, last_triggered = unixepoch() WHERE id = ?")
+      .bind(hook.id).run();
+    return 0;
+  }
   const ts = Math.floor(Date.now() / 1000);
   const body = JSON.stringify(payload);
   const sig = await hmacHex(hook.secret, `${ts}.${body}`);
@@ -53,6 +103,7 @@ export async function sendWebhook(env: Env, hook: Pick<WebhookRow, "id" | "url" 
         "x-arnold-signature": `t=${ts},v1=${sig}`,
       },
       body,
+      redirect: "manual", // Never follow redirects to internal/private targets
       signal: AbortSignal.timeout(5000),
     });
     status = res.status;

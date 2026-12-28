@@ -80,6 +80,8 @@ def verify(
             return None
         head_b64, body_b64, sig_b64 = parts
         header = json.loads(_b64url_decode(head_b64))
+        if header.get("alg") != "EdDSA":
+            return None
         candidates = _normalize_keys(public_key, public_keys)
         if not candidates:
             return None
@@ -100,6 +102,8 @@ def verify(
             return None
 
         now = time.time()
+        if claims.get("iat", 0) > now + 300:
+            return None
         fb_until = claims.get("fallback_until")
         in_fallback = bool(fb_until and release_date is not None and release_date <= fb_until)
 
