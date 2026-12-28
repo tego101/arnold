@@ -173,11 +173,11 @@ function parseQuotasJson(raw: unknown): Record<string, QuotaRule> {
 /** Cleans up expired floating leases and stale node-locked activations for a license. */
 async function cleanupActivations(db: D1Database, l: Pick<License, "id" | "stale_days">) {
   const stmts: D1PreparedStatement[] = [
-    db.prepare("DELETE FROM activations WHERE license_id = ? AND expires_at IS NOT NULL AND expires_at <= unixepoch()").bind(l.id),
+    db.prepare("DELETE FROM activations WHERE license_id = ? AND expires_at IS NOT NULL AND expires_at <= unixepoch() AND COALESCE(offline_until, 0) <= unixepoch()").bind(l.id),
   ];
   if (l.stale_days && l.stale_days > 0) {
     stmts.push(
-      db.prepare("DELETE FROM activations WHERE license_id = ? AND last_seen <= unixepoch() - ?").bind(l.id, l.stale_days * 86400),
+      db.prepare("DELETE FROM activations WHERE license_id = ? AND last_seen <= unixepoch() - ? AND COALESCE(offline_until, 0) <= unixepoch()").bind(l.id, l.stale_days * 86400),
     );
   }
   await db.batch(stmts);
@@ -469,6 +469,38 @@ app.get("/v1/public-key", (c) =>
 app.get("/.well-known/jwks.json", (c) =>
   edgeCachedJson(c.req.raw, 300, async () => ({ keys: (await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS)).keys }), execCtx(c)));
 
+// Sub-keys inherit billing/suspension/plan/features/fallback from their parent team license.
+const LICENSE_WITH_PARENT = `SELECT l.*,
+            CASE WHEN l.suspended = 1 OR COALESCE(p.suspended, 0) = 1 THEN 1 ELSE 0 END AS suspended,
+            CASE WHEN l.paid = 1 AND COALESCE(p.paid, 1) = 1 THEN 1 ELSE 0 END AS paid,
+            COALESCE(l.expires_at, p.expires_at) AS expires_at,
+            COALESCE(l.fallback_until, p.fallback_until) AS fallback_until,
+            COALESCE(l.plan, p.plan) AS plan,
+            CASE WHEN l.features = '[]' AND p.features IS NOT NULL THEN p.features ELSE l.features END AS features
+     FROM licenses l LEFT JOIN licenses p ON p.id = l.parent_id`;
+
+// Clients accept a token for machine "*" on any computer, so only an admin may ask for one.
+const ANY_MACHINE = "*";
+const anyMachineError = (c: C) => fail(c, 400, "bad_request", 'machine_id can\'t be "*"');
+
+/** Frees a machine's seat, unless it holds an offline file that still works. Returns an error, or null. */
+async function freeSeat(c: C, licenseId: number, machine: string, actor: "client" | "customer") {
+  const res = await c.env.DB.prepare(
+    "DELETE FROM activations WHERE license_id = ? AND machine_id = ? AND COALESCE(offline_until, 0) <= unixepoch()",
+  ).bind(licenseId, machine).run();
+  if (res.meta.changes) {
+    await recordEvent(c.env, {
+      licenseId, actor, event: "license.deactivated", details: { machine_id: machine },
+    }, execCtx(c));
+    return null;
+  }
+  const locked = await c.env.DB.prepare("SELECT 1 FROM activations WHERE license_id = ? AND machine_id = ?")
+    .bind(licenseId, machine).first();
+  return locked
+    ? fail(c, 409, "offline_locked", "This machine has an offline license file that still works, so it keeps its seat. Contact the seller to move it.")
+    : null;
+}
+
 async function licenseRequest(c: C) {
   const body = await readBody(c);
   const key = str(body.key);
@@ -478,18 +510,8 @@ async function licenseRequest(c: C) {
   if (!key || !machine || !product) {
     return { error: fail(c, 400, "bad_request", "key, machine_id and product are required") };
   }
-  // Sub-keys inherit billing/suspension/plan/features/fallback from their parent team license.
-  const license = await c.env.DB.prepare(
-    `SELECT l.*,
-            CASE WHEN l.suspended = 1 OR COALESCE(p.suspended, 0) = 1 THEN 1 ELSE 0 END AS suspended,
-            CASE WHEN l.paid = 1 AND COALESCE(p.paid, 1) = 1 THEN 1 ELSE 0 END AS paid,
-            COALESCE(l.expires_at, p.expires_at) AS expires_at,
-            COALESCE(l.fallback_until, p.fallback_until) AS fallback_until,
-            COALESCE(l.plan, p.plan) AS plan,
-            CASE WHEN l.features = '[]' AND p.features IS NOT NULL THEN p.features ELSE l.features END AS features
-     FROM licenses l LEFT JOIN licenses p ON p.id = l.parent_id
-     WHERE l.key_hash = ?`,
-  ).bind(await hashKey(key)).first<License>();
+  if (machine === ANY_MACHINE) return { error: anyMachineError(c) };
+  const license = await c.env.DB.prepare(`${LICENSE_WITH_PARENT} WHERE l.key_hash = ?`).bind(await hashKey(key)).first<License>();
   if (!license || !productMatches(license, product)) {
     return { error: fail(c, 404, "invalid_key", "This license key is not valid") };
   }
@@ -611,7 +633,7 @@ app.post("/v1/activate", async (c) => {
        WHERE license_id = ?1
          AND NOT EXISTS (SELECT 1 FROM activations WHERE license_id = ?1 AND machine_id = ?2)
          AND (SELECT COUNT(*) FROM activations WHERE license_id = ?1) >= ?3
-         AND machine_id = (SELECT machine_id FROM activations WHERE license_id = ?1 ORDER BY last_seen ASC, created_at ASC LIMIT 1)`,
+         AND machine_id = (SELECT machine_id FROM activations WHERE license_id = ?1 AND COALESCE(offline_until, 0) <= unixepoch() ORDER BY last_seen ASC, created_at ASC LIMIT 1)`,
     ).bind(r.license.id, r.machine, r.license.max_machines).run();
   }
 
@@ -663,15 +685,7 @@ app.post("/v1/heartbeat", handleRefresh);
 async function handleDeactivate(c: C) {
   const r = await licenseRequest(c);
   if (r.error) return r.error;
-  const res = await c.env.DB.prepare("DELETE FROM activations WHERE license_id = ? AND machine_id = ?")
-    .bind(r.license.id, r.machine).run();
-  if (res.meta.changes) {
-    await recordEvent(c.env, {
-      licenseId: r.license.id, actor: "client", event: "license.deactivated",
-      details: { machine_id: r.machine },
-    }, execCtx(c));
-  }
-  return c.json({ ok: true });
+  return (await freeSeat(c, r.license.id, r.machine, "client")) ?? c.json({ ok: true });
 }
 
 app.post("/v1/deactivate", handleDeactivate);
@@ -812,6 +826,7 @@ app.post("/v1/trial", async (c) => {
   if (!product || !machine) {
     return fail(c, 400, "bad_request", "product and machine_id are required");
   }
+  if (machine === ANY_MACHINE) return anyMachineError(c);
   const cfg = getTrialConfig(c.env, product);
   if (!cfg) return fail(c, 403, "trials_disabled", "Trials are not enabled for this product");
 
@@ -904,20 +919,11 @@ app.post("/v1/portal/license", async (c) => {
   }
   const key = str(body.key);
   if (!key) return fail(c, 400, "bad_request", "key is required");
-  const l = await c.env.DB.prepare(
-    `SELECT l.*,
-            CASE WHEN l.suspended = 1 OR COALESCE(p.suspended, 0) = 1 THEN 1 ELSE 0 END AS suspended,
-            CASE WHEN l.paid = 1 AND COALESCE(p.paid, 1) = 1 THEN 1 ELSE 0 END AS paid,
-            COALESCE(l.expires_at, p.expires_at) AS expires_at,
-            COALESCE(l.fallback_until, p.fallback_until) AS fallback_until,
-            COALESCE(l.plan, p.plan) AS plan
-     FROM licenses l LEFT JOIN licenses p ON p.id = l.parent_id
-     WHERE l.key_hash = ?`,
-  ).bind(await hashKey(key)).first<License>();
+  const l = await c.env.DB.prepare(`${LICENSE_WITH_PARENT} WHERE l.key_hash = ?`).bind(await hashKey(key)).first<License>();
   if (!l) return fail(c, 404, "invalid_key", "This license key is not valid");
   await cleanupActivations(c.env.DB, l);
   const [actRes, subRes] = await c.env.DB.batch([
-    c.env.DB.prepare("SELECT machine_id, name, country, city, created_at, last_seen, expires_at FROM activations WHERE license_id = ? ORDER BY last_seen DESC").bind(l.id),
+    c.env.DB.prepare("SELECT machine_id, name, country, city, created_at, last_seen, expires_at, offline_until FROM activations WHERE license_id = ? ORDER BY last_seen DESC").bind(l.id),
     c.env.DB.prepare("SELECT id, email, notes, created_at FROM licenses WHERE parent_id = ? ORDER BY id DESC").bind(l.id),
   ]);
   const expired = Boolean(l.expires_at && l.expires_at <= now());
@@ -953,13 +959,6 @@ app.post("/v1/portal/subkeys", async (c) => {
   if ("error" in state) return state.error;
 
   await cleanupActivations(c.env.DB, parent);
-  const used = await c.env.DB.prepare(
-    "SELECT (SELECT COUNT(*) FROM activations WHERE license_id = ?1) + (SELECT COUNT(*) FROM licenses WHERE parent_id = ?1) AS n",
-  ).bind(parent.id).first<{ n: number }>();
-  if ((used?.n ?? 0) >= parent.max_machines) {
-    return fail(c, 409, "limit_reached", `All ${parent.max_machines} seat(s) are already allocated`);
-  }
-
   const email = str(body.email);
   const label = str(body.name, 200) ?? "";
   const sourceId = `subkey:${parent.id}:${crypto.randomUUID()}`;
@@ -967,17 +966,20 @@ app.post("/v1/portal/subkeys", async (c) => {
   const created = await c.env.DB.prepare(
     `INSERT INTO licenses (key_hash, source_id, product, email, max_machines, mode, plan, features, quotas,
                            lease_seconds, stale_days, evict_lru, key_prefix, parent_id, provider, notes)
-     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+     SELECT ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, l.id, ?, ? FROM licenses l
+     WHERE l.id = ? AND ((SELECT COUNT(*) FROM activations WHERE license_id = l.id) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
+     RETURNING id`,
   ).bind(
     await hashKey(subKey), sourceId, parent.product, email, parent.mode, parent.plan, parent.features, parent.quotas,
-    parent.lease_seconds, parent.stale_days, parent.evict_lru, parent.key_prefix, parent.id, parent.provider, label,
+    parent.lease_seconds, parent.stale_days, parent.evict_lru, parent.key_prefix, parent.provider, label, parent.id,
   ).first<{ id: number }>();
+  if (!created) return fail(c, 409, "limit_reached", `All ${parent.max_machines} seat(s) are already allocated`);
 
   await recordEvent(c.env, {
     licenseId: parent.id, actor: "customer", event: "license.subkey_created",
-    details: { subkey_id: created!.id, email },
+    details: { subkey_id: created.id, email },
   }, execCtx(c));
-  return c.json({ id: created!.id, key: subKey, email, notes: label }, 201);
+  return c.json({ id: created.id, key: subKey, email, notes: label }, 201);
 });
 
 app.post("/v1/portal/subkeys/revoke", async (c) => {
@@ -989,8 +991,16 @@ app.post("/v1/portal/subkeys/revoke", async (c) => {
   }
   const parent = await c.env.DB.prepare("SELECT id FROM licenses WHERE key_hash = ?").bind(await hashKey(key)).first<{ id: number }>();
   if (!parent) return fail(c, 404, "invalid_key", "This license key is not valid");
-  const res = await c.env.DB.prepare("DELETE FROM licenses WHERE id = ? AND parent_id = ?").bind(subkeyId, parent.id).run();
-  if (!res.meta.changes) return fail(c, 404, "not_found", "No such sub-key under this license");
+  const res = await c.env.DB.prepare(
+    `DELETE FROM licenses WHERE id = ?1 AND parent_id = ?2
+       AND NOT EXISTS (SELECT 1 FROM activations WHERE license_id = ?1 AND offline_until > unixepoch())`,
+  ).bind(subkeyId, parent.id).run();
+  if (!res.meta.changes) {
+    const locked = await c.env.DB.prepare("SELECT 1 FROM licenses WHERE id = ? AND parent_id = ?").bind(subkeyId, parent.id).first();
+    return locked
+      ? fail(c, 409, "offline_locked", "This sub-key has an offline license file that still works, so it keeps its seat. Contact the seller to move it.")
+      : fail(c, 404, "not_found", "No such sub-key under this license");
+  }
   await recordEvent(c.env, {
     licenseId: parent.id, actor: "customer", event: "license.subkey_revoked",
     details: { subkey_id: subkeyId },
@@ -1004,24 +1014,27 @@ app.post("/v1/portal/offline-file", async (c) => {
   const key = str(body.key);
   const machine = str(body.machine_id);
   if (!key || !machine) return fail(c, 400, "bad_request", "key and machine_id are required");
-  const license = await c.env.DB.prepare("SELECT * FROM licenses WHERE key_hash = ?").bind(await hashKey(key)).first<License>();
+  if (machine === ANY_MACHINE) return anyMachineError(c);
+  const license = await c.env.DB.prepare(`${LICENSE_WITH_PARENT} WHERE l.key_hash = ?`).bind(await hashKey(key)).first<License>();
   if (!license) return fail(c, 404, "invalid_key", "This license key is not valid");
   if (license.mode !== "offline") return fail(c, 403, "not_offline_license", "Self-serve .lic files are only enabled for offline licenses");
   const state = accessState(c, license);
   if ("error" in state) return state.error;
 
+  // The file can't be recalled, so its machine holds the seat until the file expires.
+  const issued = await issueToken(c, license, machine, { offline: true, fallbackOnly: state.fallbackOnly });
   const seat = await c.env.DB.prepare(
-    `INSERT INTO activations (license_id, machine_id, name)
-     SELECT l.id, ?2, ?3 FROM licenses l
+    `INSERT INTO activations (license_id, machine_id, name, offline_until)
+     SELECT l.id, ?2, ?3, ?4 FROM licenses l
      WHERE l.id = ?1
-       AND ((SELECT COUNT(*) FROM activations WHERE license_id = l.id) < l.max_machines
+       AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
          OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
-     ON CONFLICT (license_id, machine_id) DO UPDATE SET last_seen = unixepoch()
+     ON CONFLICT (license_id, machine_id)
+       DO UPDATE SET last_seen = unixepoch(), offline_until = MAX(COALESCE(offline_until, 0), excluded.offline_until)
      RETURNING license_id`,
-  ).bind(license.id, machine, str(body.name) ?? "Offline machine").first();
+  ).bind(license.id, machine, str(body.name) ?? "Offline machine", issued.expires_at).first();
   if (!seat) return fail(c, 409, "limit_reached", `This license is already active on ${license.max_machines} machine(s)`);
 
-  const issued = await issueToken(c, license, machine, { offline: true, fallbackOnly: state.fallbackOnly });
   const safeProduct = license.product.replace(/[^a-zA-Z0-9._-]/g, "_");
   return c.json({
     license_file: issued.token,
@@ -1039,15 +1052,7 @@ app.post("/v1/portal/deactivate", async (c) => {
   const license = await c.env.DB.prepare("SELECT id FROM licenses WHERE key_hash = ?")
     .bind(await hashKey(key)).first<{ id: number }>();
   if (!license) return fail(c, 404, "invalid_key", "This license key is not valid");
-  const res = await c.env.DB.prepare("DELETE FROM activations WHERE license_id = ? AND machine_id = ?")
-    .bind(license.id, machine).run();
-  if (res.meta.changes) {
-    await recordEvent(c.env, {
-      licenseId: license.id, actor: "customer", event: "license.deactivated",
-      details: { machine_id: machine },
-    }, execCtx(c));
-  }
-  return c.json({ ok: true });
+  return (await freeSeat(c, license.id, machine, "customer")) ?? c.json({ ok: true });
 });
 
 app.post("/v1/portal/billing", async (c) => {
@@ -1409,7 +1414,7 @@ app.get("/:slug/admin/api/licenses/:id", async (c) => {
   if (!license) return fail(c, 404, "not_found", "No such license");
   await cleanupActivations(c.env.DB, { id, stale_days: license.stale_days });
   const [activations, usage, audit] = await c.env.DB.batch<Record<string, unknown>>([
-    c.env.DB.prepare("SELECT machine_id, name, country, city, created_at, last_seen, expires_at FROM activations WHERE license_id = ? ORDER BY last_seen DESC").bind(id),
+    c.env.DB.prepare("SELECT machine_id, name, country, city, created_at, last_seen, expires_at, offline_until FROM activations WHERE license_id = ? ORDER BY last_seen DESC").bind(id),
     c.env.DB.prepare("SELECT metric, period, used, updated_at FROM license_usage WHERE license_id = ? ORDER BY metric, period DESC").bind(id),
     c.env.DB.prepare("SELECT id, actor, event, details, created_at FROM audit_logs WHERE license_id = ? ORDER BY id DESC LIMIT 20").bind(id),
   ]);
@@ -1563,10 +1568,10 @@ app.delete("/:slug/admin/api/vouchers/:id", async (c) => {
 app.post("/:slug/admin/api/licenses/:id/offline-file", async (c) => {
   const id = Number(c.req.param("id"));
   const body = await readBody(c);
-  const license = await c.env.DB.prepare("SELECT * FROM licenses WHERE id = ?").bind(id).first<License>();
+  const license = await c.env.DB.prepare(`${LICENSE_WITH_PARENT} WHERE l.id = ?`).bind(id).first<License>();
   if (!license) return fail(c, 404, "not_found", "No such license");
 
-  const machine = str(body.machine_id) ?? "*";
+  const machine = str(body.machine_id) ?? ANY_MACHINE;
   let expOverride: number | null | undefined;
   if ("expires_at" in body) {
     if (body.expires_at !== null && !Number.isInteger(body.expires_at)) {
@@ -1576,6 +1581,9 @@ app.post("/:slug/admin/api/licenses/:id/offline-file", async (c) => {
   }
 
   const issued = await issueToken(c, license, machine, { offline: true, expOverride });
+  await c.env.DB.prepare(
+    "UPDATE activations SET offline_until = MAX(COALESCE(offline_until, 0), ?) WHERE license_id = ? AND machine_id = ?",
+  ).bind(issued.expires_at, id, machine).run();
   const safeProduct = license.product.replace(/[^a-zA-Z0-9._-]/g, "_");
   return c.json({
     license_file: issued.token,

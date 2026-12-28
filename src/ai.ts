@@ -88,7 +88,7 @@ function buildServer(env: Env, token: Token) {
       .bind(license_id).first<Record<string, unknown>>();
     if (!row) return problem("No license has that id");
     const { results } = await env.DB.prepare(
-      "SELECT machine_id, name, created_at, last_seen, expires_at FROM activations WHERE license_id = ? AND (expires_at IS NULL OR expires_at > unixepoch()) ORDER BY last_seen DESC",
+      "SELECT machine_id, name, created_at, last_seen, expires_at, offline_until FROM activations WHERE license_id = ? AND (expires_at IS NULL OR expires_at > unixepoch()) ORDER BY last_seen DESC",
     ).bind(license_id).all<Record<string, unknown>>();
     return reply({ ...tidy(row), machines: results.map(tidyMachine) });
   });
@@ -108,13 +108,14 @@ function buildServer(env: Env, token: Token) {
   const exists = (licenseId: number) => env.DB.prepare("SELECT id FROM licenses WHERE id = ?").bind(licenseId).first();
 
   server.registerTool("free_machine", {
-    description: "Remove one machine from a license so its slot can be used elsewhere. Takes effect immediately. The app on the removed machine can activate again if a slot is free.",
+    description: "Remove one machine from a license so its slot can be used elsewhere. Takes effect immediately. The app on the removed machine can activate again if a slot is free. Refused while the machine has an offline license file that still works (offline_until); only a person can free those, on the admin page.",
     inputSchema: z.object({ license_id: id, machine_id: z.string().min(1).max(200).describe("Exact machine_id from get_license") }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   }, async ({ license_id, machine_id }) => {
-    const seat = await env.DB.prepare("SELECT 1 FROM activations WHERE license_id = ? AND machine_id = ?")
-      .bind(license_id, machine_id).first();
+    const seat = await env.DB.prepare("SELECT COALESCE(offline_until, 0) > unixepoch() AS locked FROM activations WHERE license_id = ? AND machine_id = ?")
+      .bind(license_id, machine_id).first<{ locked: number }>();
     if (!seat) return problem("That machine is not active on that license");
+    if (seat.locked) return problem("That machine has an offline license file that still works. A person can free it on Arnold's admin page.");
     await env.DB.batch([ // one transaction, so nothing changes without a log entry
       env.DB.prepare("DELETE FROM activations WHERE license_id = ? AND machine_id = ?").bind(license_id, machine_id),
       env.DB.prepare(

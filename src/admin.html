@@ -480,10 +480,14 @@ function fill(l) {
     if (!l.activations.length) $("d-machines").append(el("p", { className: "dim", textContent: "Not activated anywhere yet." }));
     for (const a of l.activations) {
       const loc = [a.city, a.country].filter(Boolean).join(", ");
-      const sub = "Last seen " + day(a.last_seen) + (loc ? ` · ${loc}` : "") + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "");
+      const sub = "Last seen " + day(a.last_seen) + (loc ? ` · ${loc}` : "") + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "")
+        + (a.offline_until > Date.now() / 1000 ? ` · offline file until ${day(a.offline_until)}` : "");
       $("d-machines").append(el("div", { className: "machine" },
         el("div", {}, a.name || a.machine_id, el("br"), el("span", { className: "dim", textContent: sub })),
-        el("button", { textContent: "Remove", className: "danger", onclick: () => act(() => api(`/${l.id}/activations?` + new URLSearchParams({ machine_id: a.machine_id }), "DELETE")) })));
+        el("button", { textContent: "Remove", className: "danger", onclick: () => {
+          if (a.offline_until > Date.now() / 1000 && !confirm("This machine's offline license file will keep working until it expires. Free its seat anyway?")) return;
+          act(() => api(`/${l.id}/activations?` + new URLSearchParams({ machine_id: a.machine_id }), "DELETE"));
+        } })));
     }
     if (l.usage?.length) {
       $("d-usage").append(el("h3", { textContent: "Metered usage" }),

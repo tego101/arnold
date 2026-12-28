@@ -53,6 +53,7 @@ export async function start({ port, bindings = {} } = {}) {
   };
   return {
     url, db, stripe, stripeBodies, webhooksReceived, unexpected, publicKey: jwk.x, send, stop: () => mf.dispose(),
+    nightly: async () => (await mf.getWorker()).scheduled({ cron: "0 3 * * *" }),
     admin: (path, method, body) => send(`/${ADMIN_PATH}/admin/api/licenses` + path, method, body, { authorization: `Bearer ${ADMIN}` }),
     adminApi: (base, path = "", method = "GET", body) => send(`/${ADMIN_PATH}/admin/api/${base}${path}`, method, body, { authorization: `Bearer ${ADMIN}` }),
     ai: (path, method, body) => send(`/${ADMIN_PATH}/admin/api/ai` + path, method, body, { authorization: `Bearer ${ADMIN}` }),

@@ -60,7 +60,7 @@ export function openApiSpec(origin: string, name = "Arnold") {
       "/v1/deactivate": {
         post: {
           summary: "Deactivate a machine / release floating seat (alias: /v1/release)",
-          responses: { "200": { description: "Seat freed" } },
+          responses: { "200": { description: "Seat freed" }, "409": { description: "The machine has an offline license file that still works" } },
         },
       },
       "/v1/trial": {
@@ -129,7 +129,7 @@ export function openApiSpec(origin: string, name = "Arnold") {
       "/v1/portal/deactivate": {
         post: {
           summary: "Customer portal: deactivate a machine",
-          responses: { "200": { description: "Machine removed" } },
+          responses: { "200": { description: "Machine removed" }, "409": { description: "The machine has an offline license file that still works" } },
         },
       },
       "/v1/portal/billing": {

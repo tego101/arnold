@@ -128,7 +128,7 @@ Approval happens inside Arnold, so an AI app set to auto-approve can't skip it. 
 
 ![The customer portal, showing a Pro license, its features and two active machines](docs/images/portal.png)
 
-Customers sign in with their license key to view entitlements, see activation locations, free up old machines, download self-serve offline `.lic` files, or open the Stripe billing portal. For multi-seat team licenses, the owner can issue and revoke individual 1-seat member sub-keys right in `/portal` instead of sharing one master key across the team.
+Customers sign in with their license key to view entitlements, see activation locations, free up old machines, download self-serve offline `.lic` files, or open the Stripe billing portal. An offline file can't be recalled, so its machine keeps its seat until the file expires, unless you free it on the admin page. For multi-seat team licenses, the owner can issue and revoke individual 1-seat member sub-keys right in `/portal` instead of sharing one master key across the team.
 
 ## CLI
 

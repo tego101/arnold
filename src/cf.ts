@@ -134,7 +134,7 @@ export async function handleScheduled(env: Env) {
   // 1. Cleanup expired transient rows
   await env.DB.batch([
     env.DB.prepare("DELETE FROM rate_limits WHERE expires_at <= ?").bind(nowSec),
-    env.DB.prepare("DELETE FROM activations WHERE expires_at IS NOT NULL AND expires_at <= ?").bind(nowSec),
+    env.DB.prepare("DELETE FROM activations WHERE expires_at IS NOT NULL AND expires_at <= ?1 AND COALESCE(offline_until, 0) <= ?1").bind(nowSec),
     env.DB.prepare("DELETE FROM licenses WHERE source_id LIKE 'demo:%' AND expires_at IS NOT NULL AND expires_at <= ?").bind(nowSec),
   ]);
 

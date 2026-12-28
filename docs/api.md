@@ -32,9 +32,9 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `POST /v1/portal/billing` | `key` | `url` of the Stripe Customer Billing Portal |
 | `POST /v1/portal/subkeys` | `key`, optional `email`, `name` | Issues a 1-seat team member sub-key (`id`, `key`) |
 | `POST /v1/portal/subkeys/revoke` | `key`, `subkey_id` | Revokes a member sub-key (`ok`) |
-| `POST /v1/portal/offline-file` | `key`, `machine_id` | Generates a signed machine-bound `.lic` file for `offline`-mode licenses |
+| `POST /v1/portal/offline-file` | `key`, `machine_id` | Generates a signed machine-bound `.lic` file for `offline`-mode licenses. The machine keeps its seat until the file expires; only an admin can free it sooner |
 
-Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `turnstile_failed`.
+Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `offline_locked`, `turnstile_failed`.
 
 ## Billing webhooks
 

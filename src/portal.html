@@ -105,7 +105,7 @@
 
     <div id="offline-box" hidden>
       <h3>Offline activation (.lic)</h3>
-      <p class="dim" style="margin:0 0 10px">Enter your air-gapped machine ID to download a signed offline license file.</p>
+      <p class="dim" style="margin:0 0 10px">Enter your air-gapped machine ID to download a signed offline license file. That machine then keeps its seat until the file expires, so check the ID first.</p>
       <div class="row">
         <input id="off-machine" placeholder="machine-id" style="flex:1">
         <button class="primary" id="off-dl">Download .lic</button>
@@ -209,9 +209,11 @@ function render(d) {
   for (const a of d.activations) {
     const loc = [a.city, a.country].filter(Boolean).join(", ");
     const sub = "Last seen " + day(a.last_seen) + (loc ? ` · ${loc}` : "") + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "");
+    const locked = a.offline_until > Date.now() / 1000; // its license file can't be recalled
     $("m-list").append(el("div", { className: "machine" },
       el("div", {}, a.name || a.machine_id, el("br"), el("span", { className: "dim", textContent: sub })),
-      el("button", { textContent: "Deactivate", className: "danger", onclick: () => removeMachine(a.machine_id) }),
+      locked ? el("span", { className: "dim", textContent: "Offline file until " + day(a.offline_until) })
+        : el("button", { textContent: "Deactivate", className: "danger", onclick: () => removeMachine(a.machine_id) }),
     ));
   }
 
