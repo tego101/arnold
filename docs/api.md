@@ -8,7 +8,7 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 
 | Endpoint | Body / Auth | Returns |
 |---|---|---|
-| `POST /v1/activate` | `key`, `product`, `machine_id`, optional `name` | `token`, `expires_at`, `mode`, `plan`, `features`, `fallback_until` |
+| `POST /v1/activate` | `key`, `product`, `machine_id` (anything but `*`), optional `name`, `domain` | `token`, `expires_at`, `mode`, `plan`, `features`, `fallback_until` |
 | `POST /v1/refresh` / `/v1/heartbeat` | `key`, `product`, `machine_id` | Fresh `token`, `expires_at`, and claims metadata |
 | `POST /v1/deactivate` / `/v1/release` | `key`, `product`, `machine_id` | `ok` |
 | `POST /v1/trial` | `product`, `machine_id`, optional `email`, `name` | `key`, `token`, `expires_at`, `mode`, `plan`, `features` |
@@ -26,7 +26,7 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `GET /v1/health` | | Health check and D1 latency (`{ ok, db_ms, version }`) |
 | `GET /v1/badge/:product` | | Dynamic flat SVG latest-release badge for READMEs |
 | `GET /redeem` & `POST /v1/redeem` | `code`, `email` | Redeem a voucher/promo code for a real license key |
-| `GET /` & `GET /portal` | | Landing page & self-service customer portal UI |
+| `GET /` & `GET /portal` | | Home page ([your choice](branding.md)) & self-service customer portal UI |
 | `POST /v1/portal/license` | `key`, optional `turnstile_token` | License status, features, active machines (with geo), team sub-keys, billing flag |
 | `POST /v1/portal/deactivate` | `key`, `machine_id` | `ok` |
 | `POST /v1/portal/billing` | `key` | `url` of the Stripe Customer Billing Portal |
@@ -34,7 +34,7 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `POST /v1/portal/subkeys/revoke` | `key`, `subkey_id` | Revokes a member sub-key (`ok`) |
 | `POST /v1/portal/offline-file` | `key`, `machine_id` | Generates a signed machine-bound `.lic` file for `offline`-mode licenses. The machine keeps its seat until the file expires; only an admin can free it sooner |
 
-Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `offline_locked`, `turnstile_failed`.
+Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `offline_locked`, `turnstile_failed`, `domain_not_allowed`, `swap_limit_reached`, `invalid_voucher`.
 
 ## Billing webhooks
 

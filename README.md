@@ -25,23 +25,27 @@ Stripe handles the payments. Arnold handles the keys.
 
 You built an app and want to sell it. Arnold issues a key when someone pays, limits how many machines it works on, and lets your app check it **without an internet connection**. You own the server, the data and the signing key.
 
-- **Sell with any provider:** Stripe, Polar.sh, Paddle, Lemon Squeezy, and Gumroad webhooks turn purchases and subscriptions into license keys. Refunds, disputes, and cancellations are handled automatically.
-- **Every common license type:** per machine, floating seats, free trials, multi-product suites, domain-locked licenses, team sub-keys, custom key prefixes, and self-serve offline `.lic` files.
-- **Promo codes & lifecycle:** voucher redemption at `/redeem`, grace periods, monthly machine-swap caps, license transfers, and bulk key generation / CSV export.
-- **Plans, features & quotas:** sell Basic and Pro from one app, with feature flags signed into the license and optional monthly/lifetime usage quotas.
-- **Perpetual fallback & auto-updates:** canceled subscribers keep the versions they paid for, with native Tauri, Electron, and Sparkle updater feeds, SVG version badges, and free Cloudflare R2 license-gated binary downloads.
-- **Works offline:** licenses are signed with Ed25519 and checked on the customer's machine with 7 SDKs (JS, Go, Python, Rust, Swift, C#, C++) plus a zero-dep CLI (`bin/arnold.mjs`).
-- **Customers help themselves:** view entitlements, see activation locations, manage team sub-keys, download offline `.lic` files, redeem vouchers, and free up machines at `/portal` and `/redeem`.
-- **Manage it by chatting:** connect Claude Code or another MCP app. Creating, suspending, or rotating a license waits for your approval.
-- **Free Cloudflare stack:** one Worker, one D1 database, daily Cron triggers, edge caching, `request.cf` geo/anomaly detection, `/v1/health`, and optional free R2, Turnstile, Analytics Engine, and Cloudflare Access SSO.
+- **Paid for by Stripe:** a purchase or subscription becomes a license key. Refunds, disputes and cancellations update it for you.
+- **Every common license type:** per machine, floating seats, free trials, team keys, several products on one key, locked to a domain, or fully offline.
+- **Plans, features and quotas:** sell Basic and Pro from one app, with feature flags signed into the license and monthly or lifetime usage limits.
+- **Promo codes:** customers trade a voucher for a license at `/redeem`.
+- **Control when you need it:** grace periods, limits on swapping machines, license transfers, bulk keys and CSV export.
+- **Perpetual fallback:** canceled subscribers can keep the versions they paid for.
+- **Updates for your app:** feeds for Tauri, Electron and Sparkle, with downloads only for licensed customers.
+- **Works offline:** licenses are signed with Ed25519 and checked on the customer's machine, with clients for 7 languages.
+- **Customers help themselves:** they see their license, free up machines and manage team keys in the portal.
+- **Manage it by chatting:** connect Claude Code or another MCP app. Creating, suspending or replacing a license waits for your approval.
+- **Your name on it:** use your own logo, color and home page, or run just the API.
+
+Webhooks for Polar, Paddle, Lemon Squeezy and Gumroad are **experimental**. They create licenses, but don't show the buyer the key or handle every refund and cancellation yet. Use Stripe if you're taking real payments.
 
 ## Live demo
 
 Try Arnold without deploying anything at **[arnold.tego.dev/demo](https://arnold.tego.dev/demo)**:
 
-- Mint a 15-minute sandbox license for `demo-app` in **node-locked**, **floating**, **trial**, or **offline `.lic`** mode.
-- Activate, heartbeat, and deactivate machines live and verify the returned **Ed25519 JWT** offline right in your browser.
-- Test **metered quotas** (`5 api_calls / month`), **release & perpetual fallback gating**, the **[Customer Portal](https://arnold.tego.dev/portal)**, and the **[OpenAPI 3.1 spec](https://arnold.tego.dev/v1/openapi.json)**.
+- Create a 15-minute license: per machine, floating, trial or offline.
+- Activate and free up machines, and watch your browser check the signed license by itself.
+- Try usage limits, update rules, the [customer portal](https://arnold.tego.dev/portal) and the [API description](https://arnold.tego.dev/v1/openapi.json).
 
 ## Quick start
 
@@ -61,7 +65,7 @@ Your admin address has 6 random characters in it, and `/admin` alone shows nothi
 You can use a domain that's on your Cloudflare account or get a free `workers.dev` address. To skip the questions, run `npm run setup -- licenses.example.com --name "Your Company"`.
 
 > [!IMPORTANT]
-> Back up `.prod.vars` in a password manager. If you lose `LICENSE_PRIVATE_KEY`, every app you shipped needs a new public key. If you lose `KEY_SECRET`, you can't show customers their keys again.
+> Back up `.prod.vars` and `deploy.json` in a password manager. If you lose `LICENSE_PRIVATE_KEY`, every app you shipped needs a new public key. If you lose `KEY_SECRET`, you can't show customers their keys again.
 
 You can create licenses by hand right away. To sell them, [connect Stripe](docs/stripe.md).
 
@@ -69,15 +73,15 @@ You can create licenses by hand right away. To sell them, [connect Stripe](docs/
 
 Your server doesn't show Arnold's landing page. Visitors go straight to the customer portal, with your name on it.
 
-- **Name, logo and color:** set them once, and they apply to every page your customers see.
+- **Name, logo and color:** set them once, and they apply to the customer portal, the purchase page and the admin page.
 - **Home page:** use your own landing page, redirect to your site, or turn it off.
-- **API only:** switch off the customer portal too, and keep just the API and the admin page.
+- **API only:** switch off the customer portal too, and keep the API and the admin page. The voucher page at `/redeem` stays on for now.
 
 Your changes live outside Git, so updates never overwrite them. See [docs/branding.md](docs/branding.md).
 
 ## Add it to your app
 
-There are small clients for [JavaScript](clients/js), [Go](clients/go), [Python](clients/python), [Rust](clients/rust), [Swift](clients/swift), [C#](clients/csharp) and [C++](clients/cpp). They aren't on package registries yet, so copy the one you need. The Rust and C++ clients only check licenses offline; make server calls with any HTTP library.
+There are small clients for [JavaScript](clients/js), [Go](clients/go), [Python](clients/python), [Rust](clients/rust), [Swift](clients/swift), [C#](clients/csharp) and [C++](clients/cpp). They aren't on package registries yet, so copy the one you need. The Rust and C++ clients only check licenses offline; make server calls with any HTTP library. For licenses locked to a domain, only the JavaScript client checks the domain offline.
 
 ```js
 import { call, hasFeature, verify } from "./license.mjs";
@@ -102,7 +106,11 @@ Then keep the token fresh:
 - **Server unreachable, or a 5xx error:** carry on with the saved token until it expires, after 14 days by default.
 - **A 403 or 404:** the license has ended.
 
-That also means a canceled license can keep working offline until its last token expires.
+A canceled license can keep working offline until its last token expires.
+
+For computers that never go online, use an **offline** license. The customer downloads a `.lic` file for one machine ID, and it works until the license expires, or for 10 years if it never does. You can't take a file back, so that machine keeps its seat until the file expires. Only you can free it sooner, on the admin page.
+
+`machine_id` can be any stable ID for the computer except `*`, which is reserved for files you create yourself that work on any machine.
 
 ## Manage it from an AI app
 
@@ -119,7 +127,7 @@ Then ask things like *"who's at their machine limit?"* or *"make a one-year Pro 
 | The AI can | Read-only token | Full token |
 |---|---|---|
 | Search licenses and see their machines | Yes | Yes |
-| Free up a machine | No | Yes, right away |
+| Free up a machine | No | Yes, right away, unless it has an offline file |
 | Create or suspend a license, or replace its key | No | Only after you approve it |
 
 Approval happens inside Arnold, so an AI app set to auto-approve can't skip it. An AI never sees existing keys, but it can see customer emails, notes and machine names. Apps that need an OAuth sign-in can't connect yet.
@@ -128,27 +136,37 @@ Approval happens inside Arnold, so an AI app set to auto-approve can't skip it. 
 
 ![The customer portal, showing a Pro license, its features and two active machines](docs/images/portal.png)
 
-Customers sign in with their license key to view entitlements, see activation locations, free up old machines, download self-serve offline `.lic` files, or open the Stripe billing portal. An offline file can't be recalled, so its machine keeps its seat until the file expires, unless you free it on the admin page. For multi-seat team licenses, the owner can issue and revoke individual 1-seat member sub-keys right in `/portal` instead of sharing one master key across the team.
+Customers sign in with their license key. They can see their plan and machines, free up an old machine, download offline files, and open Stripe to manage billing.
 
-## CLI
+On a license with several seats, the owner can give each teammate their own key and revoke it later, instead of sharing one key.
 
-Arnold includes a zero-dependency CLI ([bin/arnold.mjs](bin/arnold.mjs)) for terminal and CI/CD workflows:
+## Command line
+
+[`bin/arnold.mjs`](bin/arnold.mjs) does the same jobs from a terminal or CI. Your admin path and token are in `.prod.vars`.
 
 ```sh
-# Verify any Ed25519 token offline
-node bin/arnold.mjs verify <token> --pub <x> --product my-app --machine pc-1
+export ARNOLD_URL=https://licenses.example.com
+export ARNOLD_ADMIN_PATH=...
+export ARNOLD_ADMIN_TOKEN=...
 
-# Publish a release and upload its binary to Cloudflare R2 in one step
-node bin/arnold.mjs releases push my-app 2.4.0 ./dist/app.dmg --platform darwin-aarch64
-
-# Create a promo voucher, transfer a license, or check server health
+node bin/arnold.mjs licenses create my-app --email ada@example.com --plan pro --seats 3
 node bin/arnold.mjs vouchers create my-app --code LAUNCH2026 --uses 50 --plan pro
-node bin/arnold.mjs health --url https://arnold.tego.dev
+node bin/arnold.mjs releases push my-app 2.4.0 ./dist/app.dmg --platform darwin-aarch64
 ```
 
-## Cloudflare free-tier extras
+Uploading a file needs a Cloudflare R2 bucket. Each version can only have one file for now. Run it with `--help` to see every command.
 
-Out of the box, Arnold uses a daily Cron trigger (cleanup + `license.expiring_soon` webhooks), free `request.cf` geo/anomaly detection, `/v1/health`, dynamic SVG release badges (`/v1/badge/:product`), and edge caching. You can also bind optional free-tier **Cloudflare R2** (for $0-egress license-gated binary downloads & nightly backups), **Cloudflare Access SSO** (free up to 50 users), native **Rate Limiting**, **Analytics Engine**, and **Turnstile** — see [docs/cloudflare.md](docs/cloudflare.md).
+## Cloudflare extras
+
+Arnold cleans up old data every night, warns your webhooks before a license expires, and flags a license used in 4 or more countries in a day. There's a health check at `/v1/health` and a version badge for your README at `/v1/badge/my-app`.
+
+You can also connect these, which all have a free tier:
+
+- **R2:** store app downloads and a nightly list of your licenses. The list isn't a full backup.
+- **Cloudflare Access:** sign in to the admin page with Google or GitHub.
+- **Rate Limiting and Analytics Engine:** for busier servers.
+
+See [docs/cloudflare.md](docs/cloudflare.md).
 
 ## How it works
 
