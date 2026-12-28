@@ -1,0 +1,23 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "arnold",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  // Logo and favicon, served before the Worker runs.
+  "assets": { "directory": "public" },
+  "vars": {
+    // How long an app keeps working without reaching the server.
+    "TOKEN_DAYS": "14"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "licenses",
+      // For local use only. "npm run setup" puts your real id and domain in deploy.json.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "observability": { "enabled": true }
+}

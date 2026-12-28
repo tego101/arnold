@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>License Portal - Arnold</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style nonce="__NONCE__">
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f3ef, #0e100f);
+    --surface: light-dark(#ffffff, #141715);
+    --hover: light-dark(#eae8e1, #1b1f1c);
+    --line: light-dark(#d2d0c8, #282c29);
+    --ink: light-dark(#111210, #ecebe6);
+    --dim: light-dark(#5b5d58, #8c9088);
+    --accent: light-dark(#0a5c40, #4fd1a1);
+    --on-accent: light-dark(#ffffff, #071912);
+    --bad: light-dark(#b3261e, #ff7b72);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "Helvetica Neue", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; border-radius: 0 !important; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+  main { max-width: 700px; margin: 0 auto; padding: 36px 24px 64px; }
+
+  header, .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  header { padding-bottom: 16px; margin-bottom: 32px; border-bottom: 2px solid var(--ink); }
+  header h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; margin: 0 auto 0 0; }
+  h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; margin: 0 0 8px; }
+  h3 { font: 600 11px/1.2 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); margin: 32px 0 10px; }
+
+  input, button {
+    font: inherit; color: inherit; background: var(--surface);
+    border: 1px solid var(--line); padding: 8px 12px; appearance: none;
+  }
+  input:focus { outline: none; border-color: var(--ink); }
+  button { cursor: pointer; font-weight: 500; transition: background-color 100ms linear, color 100ms linear, border-color 100ms linear; }
+  button:hover { background: var(--hover); border-color: var(--ink); }
+  button.primary { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.danger { color: var(--bad); background: transparent; }
+  button.danger:hover { background: var(--bad); border-color: var(--bad); color: #fff; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  label { display: grid; gap: 6px; font: 600 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+  label > * { font: 400 15px/1.4 var(--mono); letter-spacing: 0.02em; text-transform: none; color: var(--ink); width: 100%; }
+  form { display: grid; gap: 14px; margin-top: 20px; }
+
+  .meta {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    border-top: 1px solid var(--ink); border-bottom: 1px solid var(--line);
+    margin: 20px 0 16px;
+  }
+  .meta div { padding: 12px 14px 12px 0; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .meta small { display: block; font: 600 10px/1.2 var(--mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); margin-bottom: 4px; }
+
+  .badge {
+    display: inline-block; padding: 2px 7px; border: 1px solid var(--line);
+    font: 600 11px/1.2 var(--mono); letter-spacing: 0.05em; text-transform: uppercase; margin-right: 6px;
+  }
+  .badge.off { border-color: var(--bad); color: var(--bad); }
+
+  .list { border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
+  .machine { display: flex; gap: 12px; align-items: center; padding: 12px 0; border-top: 1px solid var(--line); }
+  .machine:first-child { border-top: 0; }
+  .machine div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+  .dim { color: var(--dim); }
+  /* The lettering is dark brown, so dark mode gives it a thin light outline. */
+  .logo { display: block; }
+  @media (prefers-color-scheme: dark) { .logo { filter: drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2); } }
+  [role=alert] { color: var(--bad); margin: 10px 0 0; min-height: 1.4em; font-size: 13px; }
+</style>
+<main>
+  <header>
+    <img class="logo" src="/logo.png" alt="" width="34" height="34">
+    <h1>License Portal</h1>
+    <button id="signout" hidden>Switch key</button>
+  </header>
+
+  <section id="lookup">
+    <h2>Manage your license</h2>
+    <p class="dim" style="margin:0">Enter your license key to inspect entitlements, deactivate machines, or open billing.</p>
+    <form id="key-form">
+      <label>License key <input id="key-input" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" required></label>
+      <div class="row"><button class="primary">Continue</button></div>
+    </form>
+    <p role="alert" id="lookup-error"></p>
+  </section>
+
+  <section id="details" hidden>
+    <div class="row" style="margin-bottom:10px">
+      <h2 id="p-title" style="margin:0 auto 0 0"></h2>
+      <button id="billing-btn" class="primary" hidden>Manage billing</button>
+    </div>
+    <div id="p-badges"></div>
+    <div class="meta" id="p-meta"></div>
+    <div id="p-features"></div>
+    <p role="alert" id="portal-error"></p>
+
+    <h3 id="m-title">Active machines</h3>
+    <div class="list" id="m-list"></div>
+  </section>
+</main>
+<script type="module" nonce="__NONCE__">
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const day = (s) => s ? new Date(s * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) : "Never";
+let licenseKey = "";
+
+async function post(path, body) {
+  const r = await fetch("/v1/portal/" + path, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({ message: "Unexpected server response" }));
+  if (!r.ok) throw new Error(data.message || "Request failed");
+  return data;
+}
+
+function render(d) {
+  $("lookup").hidden = true; $("details").hidden = false; $("signout").hidden = false;
+  $("portal-error").textContent = "";
+  $("p-title").textContent = d.product + (d.plan ? ` — ${d.plan}` : "");
+  $("billing-btn").hidden = !d.has_billing_portal;
+
+  const statusText = d.status === "active" ? "Active" : d.status === "fallback" ? "Perpetual fallback" :
+    d.status === "suspended" ? "Suspended" : d.status === "expired" ? "Expired" : "Canceled / Refunded";
+  $("p-badges").replaceChildren(
+    el("span", { className: "badge" + (d.status === "active" || d.status === "fallback" ? "" : " off"), textContent: statusText }),
+    el("span", { className: "badge", textContent: d.mode.replace("_", "-") }),
+  );
+
+  const items = [
+    ["Machines", `${d.activations.length} / ${d.max_machines}`],
+    ["Expires", day(d.expires_at)],
+  ];
+  if (d.fallback_until) items.push(["Updates through", day(d.fallback_until)]);
+  if (d.mode === "floating" && d.lease_seconds) items.push(["Lease", `${Math.round(d.lease_seconds / 60)} min`]);
+  $("p-meta").replaceChildren(...items.map(([k, v]) => el("div", {}, el("small", { textContent: k }), v)));
+
+  $("p-features").replaceChildren();
+  if (d.features?.length) {
+    $("p-features").append(el("span", { className: "dim", style: "margin-right:8px;font:600 11px var(--mono);text-transform:uppercase;letter-spacing:0.08em", textContent: "Features" }),
+      ...d.features.map((f) => el("span", { className: "badge", textContent: f })));
+  }
+
+  $("m-title").textContent = `Active machines (${d.activations.length} / ${d.max_machines})`;
+  $("m-list").replaceChildren();
+  if (!d.activations.length) {
+    $("m-list").append(el("p", { className: "dim", style: "padding:16px 0;margin:0", textContent: "No machines currently activated." }));
+  }
+  for (const a of d.activations) {
+    const sub = "Last seen " + day(a.last_seen) + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "");
+    $("m-list").append(el("div", { className: "machine" },
+      el("div", {}, a.name || a.machine_id, el("br"), el("span", { className: "dim", textContent: sub })),
+      el("button", { textContent: "Deactivate", className: "danger", onclick: () => removeMachine(a.machine_id) }),
+    ));
+  }
+}
+
+async function load(key) {
+  const d = await post("license", { key });
+  licenseKey = key;
+  render(d);
+}
+
+async function removeMachine(machine_id) {
+  $("portal-error").textContent = "";
+  try {
+    await post("deactivate", { key: licenseKey, machine_id });
+    await load(licenseKey);
+  } catch (e) { $("portal-error").textContent = e.message; }
+}
+
+$("key-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("lookup-error").textContent = "";
+  try { await load($("key-input").value.trim()); $("key-input").value = ""; }
+  catch (err) { $("lookup-error").textContent = err.message; }
+};
+
+$("billing-btn").onclick = async () => {
+  $("portal-error").textContent = "";
+  try {
+    const { url } = await post("billing", { key: licenseKey });
+    location.href = url;
+  } catch (err) { $("portal-error").textContent = err.message; }
+};
+
+$("signout").onclick = () => {
+  licenseKey = "";
+  $("details").hidden = true; $("signout").hidden = true; $("lookup").hidden = false;
+  $("key-input").focus();
+};
+</script>
+</html>

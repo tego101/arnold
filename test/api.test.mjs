@@ -1,0 +1,459 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
+import { after, before, test } from "node:test";
+import { call, checkRelease, hasFeature, recordUsage, verify } from "../clients/js/license.mjs";
+import { start } from "./server.mjs";
+
+const prevPub = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
+
+let s;
+before(async () => {
+  s = await start({
+    bindings: {
+      LICENSE_PREVIOUS_PUBLIC_KEYS: prevPub,
+      TRIAL_PRODUCTS: JSON.stringify({
+        "my-app": { days: 7, plan: "trial", features: ["ai"], max_machines: 1 },
+      }),
+    },
+  });
+});
+after(() => s.stop());
+
+const KEY = /<code>([0-9A-Z-]{29})<\/code>/;
+const keyOf = async (session) => (await s.send(`/success?session_id=${session}`)).text.match(KEY)?.[1];
+const post = (action, key, machine_id, product = "my-app") => s.send(`/v1/${action}`, "POST", { key, machine_id, product });
+const count = async (q) => (await s.admin("?q=" + q)).json.licenses.length;
+
+test("purchase, webhook retries and success page give one license", async () => {
+  s.purchase("cs_one");
+  const before = await count("buyer");
+  assert.equal(await s.webhook("checkout.session.completed", { id: "cs_one" }), 200);
+  assert.equal(await s.webhook("checkout.session.completed", { id: "cs_one" }), 200);
+  const page = await s.send("/success?session_id=cs_one");
+  assert.match(page.text, KEY);
+  assert.match(page.text, /My &lt;App&gt;/);
+  assert.equal(await count("buyer"), before + 1);
+});
+
+test("forged webhook is refused", async () => {
+  s.purchase("cs_forged");
+  const before = await count("buyer");
+  assert.equal(await s.webhook("checkout.session.completed", { id: "cs_forged" }, "whsec_wrong"), 400);
+  assert.equal(await count("buyer"), before);
+});
+
+test("unpaid sessions and unrelated products give no key", async () => {
+  s.purchase("cs_unpaid", { payment_status: "unpaid" });
+  s.purchase("cs_other", { metadata: {} });
+  assert.match((await s.send("/success?session_id=cs_unpaid")).text, /Payment processing/);
+  assert.match((await s.send("/success?session_id=cs_other")).text, /No license found/);
+  assert.match((await s.send("/success?session_id=cs_missing")).text, /No license found/);
+});
+
+test("activation limit, re-activation and deactivation", async () => {
+  s.purchase("cs_limit");
+  const key = await keyOf("cs_limit");
+  assert.equal((await post("activate", key, "a")).status, 200);
+  assert.equal((await post("activate", key.toLowerCase().replaceAll("-", ""), "b")).status, 200);
+  assert.equal((await post("activate", key, "c")).json.error, "limit_reached");
+  assert.equal((await post("activate", key, "a")).status, 200);
+  assert.equal((await post("refresh", key, "c")).json.error, "not_activated");
+  await post("deactivate", key, "a");
+  assert.equal((await post("activate", key, "c")).status, 200);
+});
+
+test("simultaneous activations cannot exceed the limit", async () => {
+  s.purchase("cs_race", { quantity: 2 }); // 2 x 2 machines
+  const key = await keyOf("cs_race");
+  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => post("activate", key, "m" + i)));
+  assert.equal(results.filter((r) => r.status === 200).length, 4);
+});
+
+test("wrong key, wrong product and missing fields", async () => {
+  s.purchase("cs_wrong");
+  const key = await keyOf("cs_wrong");
+  assert.equal((await post("activate", "AAAAA-AAAAA", "a")).status, 404);
+  assert.equal((await post("activate", key, "a", "other-app")).status, 404);
+  assert.equal((await post("activate", key, "")).status, 400);
+});
+
+test("subscription syncs plan, features, quantity, and fallback window from Stripe", async () => {
+  const periodEnd = Math.floor(Date.now() / 1000) + 30 * 86400;
+  s.purchase("cs_sub", {
+    subscription: { id: "sub_1", status: "active", current_period_end: periodEnd },
+    metadata: { license_product: "my-app", max_machines: "2", license_plan: "pro", license_features: "sync,export", perpetual_fallback: "true" },
+  });
+  const key = await keyOf("cs_sub");
+  const act = await post("activate", key, "a");
+  assert.equal(act.status, 200);
+  assert.equal(act.json.plan, "pro");
+  assert.deepEqual(act.json.features, ["sync", "export"]);
+  assert.equal(act.json.fallback_until, periodEnd);
+
+  // Upgrade subscription quantity & tier via Stripe webhook
+  const nextPeriodEnd = periodEnd + 30 * 86400;
+  s.stripe["GET /v1/subscriptions/sub_1"] = {
+    id: "sub_1", status: "active", current_period_end: nextPeriodEnd,
+    items: {
+      data: [{
+        quantity: 3,
+        price: {
+          id: "price_team",
+          metadata: { license_plan: "team", license_features: "sync,export,sso", max_machines: "2", perpetual_fallback: "true" },
+          product: { id: "prod_1", metadata: { license_product: "my-app" } },
+        },
+      }],
+    },
+  };
+  assert.equal(await s.webhook("customer.subscription.updated", { id: "sub_1" }), 200);
+  const upgraded = await post("refresh", key, "a");
+  assert.equal(upgraded.status, 200);
+  assert.equal(upgraded.json.plan, "team");
+  assert.deepEqual(upgraded.json.features, ["sync", "export", "sso"]);
+  assert.equal(upgraded.json.fallback_until, nextPeriodEnd);
+
+  // Cancel subscription: because perpetual_fallback is set, refresh returns fallback_only token
+  s.stripe["GET /v1/subscriptions/sub_1"].status = "canceled";
+  await s.webhook("customer.subscription.deleted", { id: "sub_1" });
+  const fb = await post("refresh", key, "a");
+  assert.equal(fb.status, 200);
+  assert.equal(fb.json.fallback_only, true);
+  assert.equal(fb.json.fallback_until, nextPeriodEnd);
+
+  // Verify fallback token offline against releaseDate
+  const okOld = await verify(fb.json.token, { publicKey: s.publicKey, product: "my-app", machineId: "a", releaseDate: nextPeriodEnd - 100 });
+  assert.ok(okOld);
+  assert.ok(hasFeature(okOld, "sso"));
+  const badNew = await verify(fb.json.token, { publicKey: s.publicKey, product: "my-app", machineId: "a", releaseDate: nextPeriodEnd + 100 });
+  assert.equal(badNew, null);
+  const badNoDate = await verify(fb.json.token, { publicKey: s.publicKey, product: "my-app", machineId: "a" });
+  assert.equal(badNoDate, null);
+
+  // Resume subscription via past_due
+  s.stripe["GET /v1/subscriptions/sub_1"].status = "past_due";
+  await s.webhook("customer.subscription.updated", { id: "sub_1" });
+  const resumed = await post("refresh", key, "a");
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.json.fallback_only, undefined);
+});
+
+test("full refund ends a license, partial does not, and disputes auto-suspend/restore", async () => {
+  s.purchase("cs_refund");
+  const key = await keyOf("cs_refund");
+  await s.webhook("charge.refunded", { id: "ch_1", refunded: false, payment_intent: "pi_cs_refund" });
+  assert.equal((await post("activate", key, "a")).status, 200);
+
+  // Dispute created -> auto-suspended
+  assert.equal(await s.webhook("charge.dispute.created", { id: "dp_1", payment_intent: "pi_cs_refund" }), 200);
+  assert.equal((await post("refresh", key, "a")).json.error, "suspended");
+
+  // Dispute won -> suspension lifted
+  assert.equal(await s.webhook("charge.dispute.closed", { id: "dp_1", status: "won", payment_intent: "pi_cs_refund" }), 200);
+  assert.equal((await post("refresh", key, "a")).status, 200);
+
+  // Full refund -> not_paid
+  await s.webhook("charge.refunded", { id: "ch_1", refunded: true, payment_intent: "pi_cs_refund" });
+  assert.equal((await post("refresh", key, "a")).json.error, "not_paid");
+
+  s.purchase("cs_early", { refunded: true });
+  assert.equal((await post("activate", await keyOf("cs_early"), "a")).json.error, "not_paid");
+});
+
+test("floating licenses enforce concurrent leases, heartbeat, and auto-expiry", async () => {
+  const made = await s.admin("", "POST", { product: "my-app", mode: "floating", max_machines: 1, lease_seconds: 120, plan: "ci" });
+  assert.equal(made.status, 201);
+  const { id, key } = made.json;
+
+  const first = await post("activate", key, "runner-1");
+  assert.equal(first.status, 200);
+  assert.equal(first.json.mode, "floating");
+  assert.equal(first.json.lease_seconds, 120);
+  assert.equal((await post("activate", key, "runner-2")).json.error, "limit_reached");
+
+  // Heartbeat renews lease
+  assert.equal((await post("heartbeat", key, "runner-1")).status, 200);
+
+  // Simulate expired lease in D1 -> runner-2 can immediately take the seat
+  await s.db.prepare("UPDATE activations SET expires_at = unixepoch() - 10 WHERE license_id = ?").bind(id).run();
+  assert.equal((await post("heartbeat", key, "runner-1")).json.error, "not_activated");
+  assert.equal((await post("activate", key, "runner-2")).status, 200);
+
+  // Release frees seat immediately
+  assert.equal((await post("release", key, "runner-2")).status, 200);
+  assert.equal((await post("activate", key, "runner-1")).status, 200);
+});
+
+test("stale machine auto-expiry and LRU seat eviction", async () => {
+  // Stale auto-expiry
+  const stale = await s.admin("", "POST", { product: "my-app", max_machines: 1, stale_days: 7 });
+  assert.equal((await post("activate", stale.json.key, "old-pc")).status, 200);
+  assert.equal((await post("activate", stale.json.key, "new-pc")).json.error, "limit_reached");
+  await s.db.prepare("UPDATE activations SET last_seen = unixepoch() - 8 * 86400 WHERE license_id = ?").bind(stale.json.id).run();
+  assert.equal((await post("activate", stale.json.key, "new-pc")).status, 200);
+
+  // LRU eviction
+  const lru = await s.admin("", "POST", { product: "my-app", max_machines: 2, evict_lru: true });
+  assert.equal((await post("activate", lru.json.key, "m1")).status, 200);
+  await s.db.prepare("UPDATE activations SET last_seen = unixepoch() - 100 WHERE license_id = ? AND machine_id = 'm1'").bind(lru.json.id).run();
+  assert.equal((await post("activate", lru.json.key, "m2")).status, 200);
+  assert.equal((await post("activate", lru.json.key, "m3")).status, 200); // evicts m1
+  assert.equal((await post("refresh", lru.json.key, "m1")).json.error, "not_activated");
+  assert.equal((await post("refresh", lru.json.key, "m2")).status, 200);
+  assert.equal((await post("refresh", lru.json.key, "m3")).status, 200);
+});
+
+test("self-serve machine-bound trials", async () => {
+  const disallowed = await s.send("/v1/trial", "POST", { product: "other-app", machine_id: "box-1" });
+  assert.equal(disallowed.status, 403);
+  assert.equal(disallowed.json.error, "trials_disabled");
+
+  const t1 = await s.send("/v1/trial", "POST", { product: "my-app", machine_id: "box-1", email: "try@example.com" });
+  assert.equal(t1.status, 201);
+  assert.equal(t1.json.mode, "trial");
+  assert.equal(t1.json.plan, "trial");
+  assert.deepEqual(t1.json.features, ["ai"]);
+  assert.ok(await verify(t1.json.token, { publicKey: s.publicKey, product: "my-app", machineId: "box-1", feature: "ai" }));
+
+  // Requesting again while active returns the same trial
+  const t2 = await s.send("/v1/trial", "POST", { product: "my-app", machine_id: "box-1" });
+  assert.equal(t2.status, 200);
+  assert.equal(t2.json.key, t1.json.key);
+  assert.equal(t2.json.reused, true);
+
+  // Once expired, the same machine cannot start another trial
+  await s.db.prepare("UPDATE licenses SET expires_at = unixepoch() - 1 WHERE trial_machine = 'box-1'").run();
+  const t3 = await s.send("/v1/trial", "POST", { product: "my-app", machine_id: "box-1" });
+  assert.equal(t3.status, 409);
+  assert.equal(t3.json.error, "trial_used");
+});
+
+test("customer self-service portal: view, deactivate machine, and Stripe billing portal", async () => {
+  assert.equal((await s.send("/portal")).status, 200);
+  s.purchase("cs_portal");
+  const key = await keyOf("cs_portal");
+  await post("activate", key, "laptop-1");
+
+  const info = await s.send("/v1/portal/license", "POST", { key });
+  assert.equal(info.status, 200);
+  assert.equal(info.json.status, "active");
+  assert.equal(info.json.has_billing_portal, true);
+  assert.equal(info.json.activations.length, 1);
+
+  assert.equal((await s.send("/v1/portal/deactivate", "POST", { key, machine_id: "laptop-1" })).status, 200);
+  assert.equal((await post("refresh", key, "laptop-1")).json.error, "not_activated");
+
+  s.stripe["POST /v1/billing_portal/sessions"] = { id: "bps_1", url: "https://billing.stripe.com/p/session/1" };
+  const billing = await s.send("/v1/portal/billing", "POST", { key });
+  assert.equal(billing.status, 200);
+  assert.equal(billing.json.url, "https://billing.stripe.com/p/session/1");
+});
+
+test("admin API: auth, create, edit, rotate key, offline .lic, suspend, remove machine", async () => {
+  assert.equal((await s.send("/testslug/admin/api/licenses")).status, 401);
+  assert.equal((await s.send("/testslug/admin/api/licenses", "GET", undefined, { authorization: "Bearer nope" })).status, 401);
+  const made = await s.admin("", "POST", {
+    product: "my-app", email: "manual@example.com", max_machines: 1, plan: "pro", features: ["ai", "sync"],
+  });
+  assert.equal(made.status, 201);
+  const { id, key } = made.json;
+  await post("activate", key, "a");
+  assert.equal((await s.admin("?q=" + key)).json.licenses[0].id, id);
+  assert.equal((await s.admin("/" + id)).json.key, key);
+
+  // Rotate key invalidates old key and clears activations when requested
+  const rotated = await s.admin(`/${id}/rotate-key`, "POST", { clear_activations: true });
+  assert.equal(rotated.status, 200);
+  assert.notEqual(rotated.json.key, key);
+  assert.equal(rotated.json.key_version, 2);
+  assert.equal((await post("activate", key, "a")).status, 404);
+  assert.equal((await post("activate", rotated.json.key, "a")).status, 200);
+  assert.equal((await s.admin("/" + id)).json.key, rotated.json.key);
+
+  // Offline .lic file generation (wildcard & machine-bound)
+  const off = await s.admin(`/${id}/offline-file`, "POST", {});
+  assert.equal(off.status, 200);
+  assert.equal(off.json.machine_id, "*");
+  const offClaims = await verify(off.json.license_file, { publicKey: s.publicKey, product: "my-app", machineId: "airgapped-1", feature: "ai" });
+  assert.ok(offClaims && offClaims.offline === true && offClaims.plan === "pro");
+
+  await s.admin("/" + id, "PATCH", { suspended: true });
+  assert.equal((await post("refresh", rotated.json.key, "a")).json.error, "suspended");
+  const soon = Math.floor(Date.now() / 1000) + 3600;
+  await s.admin("/" + id, "PATCH", { suspended: false, expires_at: soon });
+  assert.equal((await post("refresh", rotated.json.key, "a")).json.expires_at, soon);
+  await s.admin(`/${id}/activations?machine_id=a`, "DELETE");
+  assert.equal((await post("refresh", rotated.json.key, "a")).json.error, "not_activated");
+  await s.admin("/" + id, "PATCH", { expires_at: 1 });
+  assert.equal((await post("activate", rotated.json.key, "a")).json.error, "expired");
+  assert.equal((await s.admin("/" + id, "PATCH", { max_machines: "9" })).status, 400);
+});
+
+test("the admin page is only at its secret address", async () => {
+  const auth = { authorization: "Bearer admin-test-token" };
+  assert.equal((await s.send("/testslug/admin")).status, 200);
+  assert.equal((await s.send("/testslug/admin/api/licenses", "GET", undefined, auth)).status, 200);
+  const unknown = await s.send("/nothing-here");
+  for (const path of ["/admin", "/admin/api/licenses", "/wrong/admin", "/wrong/admin/api/licenses", "/wrong/admin/api/ai", "/undefined/admin"]) {
+    const r = await s.send(path, "GET", undefined, auth);
+    assert.deepEqual([r.status, r.text], [404, unknown.text], path);
+  }
+});
+
+test("checkout only sells licensed prices", async () => {
+  s.stripe["GET /v1/prices/price_ok"] = { id: "price_ok", active: true, type: "one_time", product: { metadata: { license_product: "my-app" } } };
+  s.stripe["GET /v1/prices/price_no"] = { id: "price_no", active: true, type: "one_time", product: { metadata: {} } };
+  s.stripe["POST /v1/checkout/sessions"] = { id: "cs_new", url: "https://checkout.stripe.com/x" };
+  assert.equal((await s.send("/v1/checkout", "POST", { price_id: "price_ok" })).json.url, "https://checkout.stripe.com/x");
+  assert.equal((await s.send("/v1/checkout", "POST", { price_id: "price_no" })).status, 404);
+  assert.equal((await s.send("/v1/checkout", "POST", { price_id: "price_missing" })).status, 404);
+});
+
+test("JWKS key rotation, JS and Go clients verify tokens offline", async () => {
+  const pubRes = await s.send("/v1/public-key");
+  assert.equal(pubRes.status, 200);
+  assert.equal(pubRes.json.x, s.publicKey);
+  assert.ok(pubRes.json.kid);
+  assert.equal(pubRes.json.keys.length, 2);
+  const jwksRes = await s.send("/.well-known/jwks.json");
+  assert.equal(jwksRes.status, 200);
+  assert.equal(jwksRes.json.keys.length, 2);
+
+  s.purchase("cs_client", { metadata: { license_product: "my-app", max_machines: "2", license_features: "ai" } });
+  const key = await keyOf("cs_client");
+  const { token } = await call(s.url, "activate", { key, product: "my-app", machineId: "pc" });
+  const opts = { publicKeys: jwksRes.json, product: "my-app", machineId: "pc", feature: "ai" };
+  assert.ok(await verify(token, opts));
+  assert.equal(await verify(token, { ...opts, machineId: "other" }), null);
+  assert.equal(await verify(token, { ...opts, feature: "missing" }), null);
+  const [h, b, sig] = token.split(".");
+  const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(b, "base64url")), exp: 9e9 })).toString("base64url");
+  assert.equal(await verify(`${h}.${forged}.${sig}`, opts), null);
+  await assert.rejects(call(s.url, "activate", { key: "nope", product: "my-app", machineId: "pc" }), { code: "invalid_key" });
+
+  // Prepare an offline wildcard token and a fallback token for Go client tests too
+  const cutoff = Math.floor(Date.now() / 1000) + 5000;
+  const made = await s.admin("", "POST", { product: "my-app", features: ["ai"], expires_at: 1, fallback_until: cutoff });
+  const off = await s.admin(`/${made.json.id}/offline-file`, "POST", { expires_at: cutoff });
+  const fb = await post("activate", made.json.key, "pc");
+
+  let go = true;
+  try { execFileSync("go", ["version"]); } catch { go = false; }
+  if (go) {
+    execFileSync("go", ["test", "-count=1", "./..."], {
+      cwd: "clients/go", stdio: "pipe",
+      env: {
+        ...process.env,
+        TEST_TOKEN: token,
+        TEST_PUB: s.publicKey,
+        TEST_FORGED: `${h}.${forged}.${sig}`,
+        TEST_OFFLINE: off.json.license_file,
+        TEST_FALLBACK: fb.json.token,
+        TEST_FALLBACK_CUTOFF: String(cutoff),
+      },
+    });
+  }
+});
+
+test("home page and OpenAPI 3.1 spec are served", async () => {
+  const home = await s.send("/");
+  assert.equal(home.status, 200);
+  assert.match(home.text, /Arnold/);
+  const spec = await s.send("/v1/openapi.json");
+  assert.equal(spec.status, 200);
+  assert.equal(spec.json.openapi, "3.1.0");
+  assert.ok(spec.json.paths["/v1/usage"]);
+  assert.ok(spec.json.paths["/v1/releases/check"]);
+});
+
+test("metered usage quotas enforce monthly and lifetime limits", async () => {
+  const made = await s.admin("", "POST", {
+    product: "my-app",
+    quotas: { api_calls: { limit: 5, period: "monthly" }, exports: { limit: 2, period: "lifetime" } },
+  });
+  const { key } = made.json;
+
+  const u1 = await recordUsage(s.url, { key, product: "my-app", metric: "api_calls", amount: 3 });
+  assert.deepEqual([u1.used, u1.limit, u1.remaining], [3, 5, 2]);
+  const chk = await recordUsage(s.url, { key, product: "my-app", metric: "api_calls", checkOnly: true });
+  assert.equal(chk.used, 3);
+  await assert.rejects(recordUsage(s.url, { key, product: "my-app", metric: "api_calls", amount: 3 }), { code: "quota_exceeded" });
+
+  const e1 = await recordUsage(s.url, { key, product: "my-app", metric: "exports", amount: 2 });
+  assert.deepEqual([e1.period, e1.used, e1.remaining], ["lifetime", 2, 0]);
+  await assert.rejects(recordUsage(s.url, { key, product: "my-app", metric: "exports", amount: 1 }), { code: "quota_exceeded" });
+});
+
+test("product releases and version gating respect perpetual fallback and plan", async () => {
+  const base = Math.floor(Date.now() / 1000);
+  assert.equal((await s.adminApi("releases", "", "POST", { product: "rel-app", version: "1.0.0", released_at: base - 2000, download_url: "https://dl.example/1.0.0" })).status, 201);
+  assert.equal((await s.adminApi("releases", "", "POST", { product: "rel-app", version: "2.0.0", released_at: base - 500, download_url: "https://dl.example/2.0.0" })).status, 201);
+  assert.equal((await s.adminApi("releases", "", "POST", { product: "rel-app", version: "2.1.0-ent", released_at: base - 100, download_url: "https://dl.example/2.1.0", required_plan: "enterprise" })).status, 201);
+
+  const pubLatest = await s.send("/v1/releases/rel-app/latest");
+  assert.equal(pubLatest.status, 200);
+  assert.equal(pubLatest.json.version, "2.1.0-ent");
+  assert.equal(pubLatest.json.download_url, null); // gated by required_plan
+
+  // Expired license with fallback_until between 1.0.0 and 2.0.0 can only download 1.0.0
+  const fbLic = await s.admin("", "POST", { product: "rel-app", expires_at: 1, fallback_until: base - 1000 });
+  const check = await checkRelease(s.url, { key: fbLic.json.key, product: "rel-app", currentVersion: "0.9.0" });
+  assert.equal(check.latest.version, "2.1.0-ent");
+  assert.equal(check.eligible_latest.version, "1.0.0");
+  assert.equal(check.eligible_latest.download_url, "https://dl.example/1.0.0");
+  assert.equal(check.update_available, true);
+});
+
+test("bulk key generation and CSV export", async () => {
+  const bulk = await s.admin("/bulk", "POST", { product: "promo-app", count: 5, plan: "indie", max_machines: 2 });
+  assert.equal(bulk.status, 201);
+  assert.equal(bulk.json.count, 5);
+  assert.equal(bulk.json.licenses.length, 5);
+  assert.equal((await post("activate", bulk.json.licenses[0].key, "pc", "promo-app")).status, 200);
+
+  const csv = await s.admin("/export.csv?q=promo-app");
+  assert.equal(csv.status, 200);
+  assert.match(csv.headers.get("content-type"), /text\/csv/);
+  assert.equal(csv.text.trim().split("\r\n").length, 6); // header + 5 rows
+});
+
+test("audit logs and HMAC-signed outbound webhooks", async () => {
+  const hook = await s.adminApi("webhooks", "", "POST", { url: "https://hooks.test/events", events: ["license.created", "license.suspended"] });
+  assert.equal(hook.status, 201);
+  assert.match(hook.json.secret, /^whsec_arn_/);
+
+  const testRes = await s.adminApi("webhooks", `/${hook.json.id}/test`, "POST", {});
+  assert.equal(testRes.json.status, 200);
+
+  const made = await s.admin("", "POST", { product: "hook-app" });
+  await s.admin(`/${made.json.id}`, "PATCH", { suspended: true });
+
+  // Verify audit log captured both events
+  const audit = await s.adminApi("audit", `?license_id=${made.json.id}`);
+  assert.equal(audit.status, 200);
+  const names = audit.json.events.map((e) => e.event);
+  assert.ok(names.includes("license.created"));
+  assert.ok(names.includes("license.suspended"));
+
+  // Verify outbound webhook received signed payloads
+  const received = s.webhooksReceived.filter((w) => w.body.license_id === made.json.id);
+  assert.ok(received.length >= 2);
+  assert.match(received[0].signature, /^t=\d+,v1=[0-9a-f]{64}$/);
+  await s.adminApi("webhooks", `/${hook.json.id}`, "DELETE");
+});
+
+test("D1 rate limiter returns 429 when limit is exceeded", async () => {
+  const limited = await start({ bindings: { RATE_LIMIT_PER_MIN: "2" } });
+  try {
+    const r1 = await limited.send("/v1/activate", "POST", { key: "x", product: "p", machine_id: "m" });
+    const r2 = await limited.send("/v1/activate", "POST", { key: "x", product: "p", machine_id: "m" });
+    const r3 = await limited.send("/v1/activate", "POST", { key: "x", product: "p", machine_id: "m" });
+    assert.equal(r1.status, 404);
+    assert.equal(r2.status, 404);
+    assert.equal(r3.status, 429);
+    assert.equal(r3.json.error, "rate_limited");
+    assert.ok(r3.headers.get("retry-after"));
+  } finally {
+    await limited.stop();
+  }
+});

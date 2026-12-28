@@ -1,0 +1,629 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Arnold</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style nonce="__NONCE__">
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f3ef, #0e100f);
+    --surface: light-dark(#ffffff, #141715);
+    --hover: light-dark(#eae8e1, #1b1f1c);
+    --line: light-dark(#d2d0c8, #282c29);
+    --ink: light-dark(#111210, #ecebe6);
+    --dim: light-dark(#5b5d58, #8c9088);
+    --accent: light-dark(#0a5c40, #4fd1a1);
+    --on-accent: light-dark(#ffffff, #071912);
+    --bad: light-dark(#b3261e, #ff7b72);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "Helvetica Neue", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; border-radius: 0 !important; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+  main { max-width: 1220px; margin: 0 auto; padding: 32px 24px 64px; }
+
+  h1 { font-size: 16px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; margin: 0; }
+  h2 { font-size: 16px; font-weight: 700; letter-spacing: 0.02em; margin: 0; overflow-wrap: anywhere; }
+  h3 { font: 600 11px/1.2 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); margin: 24px 0 10px; }
+
+  header, .row, .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  header { padding-bottom: 16px; margin-bottom: 16px; border-bottom: 2px solid var(--ink); }
+  header h1 { margin-right: auto; }
+  .toolbar { margin-bottom: 16px; }
+  .toolbar .spacer { margin-right: auto; }
+
+  input, textarea, select, button {
+    font: inherit; color: inherit; background: var(--surface);
+    border: 1px solid var(--line); padding: 7px 10px; appearance: none;
+  }
+  select {
+    padding-right: 26px;
+    background-image: linear-gradient(45deg, transparent 50%, var(--dim) 50%), linear-gradient(135deg, var(--dim) 50%, transparent 50%);
+    background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+  }
+  input:focus, textarea:focus, select:focus { outline: none; border-color: var(--ink); }
+  input[type=checkbox] {
+    width: 15px; height: 15px; padding: 0; margin: 0; flex: none;
+    display: grid; place-content: center; cursor: pointer;
+  }
+  input[type=checkbox]:checked { background: var(--ink); border-color: var(--ink); }
+  input[type=checkbox]:checked::after { content: ""; width: 7px; height: 7px; background: var(--bg); }
+
+  button {
+    cursor: pointer; font-weight: 500; letter-spacing: 0.01em;
+    transition: background-color 100ms linear, color 100ms linear, border-color 100ms linear;
+  }
+  button:hover { background: var(--hover); border-color: var(--ink); }
+  button.primary { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.danger { color: var(--bad); border-color: var(--line); background: transparent; }
+  button.danger:hover { background: var(--bad); border-color: var(--bad); color: #fff; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  label { display: grid; gap: 5px; font: 600 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+  label > * { font: 400 14px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); width: 100%; }
+  label.check { display: flex; align-items: center; gap: 8px; font: 400 13px/1.4 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); cursor: pointer; }
+  label.check > * { width: auto; }
+
+  .scroll { overflow-x: auto; border-top: 1px solid var(--ink); border-bottom: 1px solid var(--ink); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 11px 12px; white-space: nowrap; }
+  th:first-child, td:first-child { padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  th { font: 600 11px/1.2 var(--mono); letter-spacing: 0.09em; text-transform: uppercase; color: var(--dim); border-bottom: 1px solid var(--line); }
+  tbody tr { border-top: 1px solid var(--line); }
+  tbody tr:first-child { border-top: 0; }
+  tbody tr:hover { background: var(--hover); }
+  td { font-variant-numeric: tabular-nums; }
+  .link { border: 0; padding: 0; background: none; color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line); }
+  .link:hover { background: none; color: var(--accent); text-decoration-color: var(--accent); }
+
+  .off { color: var(--bad); font-weight: 600; }
+  .dim { color: var(--dim); }
+  .mono { font-family: var(--mono); font-size: 12px; }
+  .empty { padding: 36px 0; color: var(--dim); margin: 0; }
+  .badge {
+    display: inline-block; padding: 2px 6px; border: 1px solid var(--line);
+    font: 600 11px/1.2 var(--mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--dim);
+  }
+
+  dialog {
+    width: min(680px, calc(100vw - 24px)); border: 2px solid var(--ink);
+    padding: 24px; background: var(--bg); color: var(--ink); box-shadow: none;
+  }
+  dialog::backdrop { background: #0009; }
+  form { display: grid; gap: 14px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  code, pre {
+    display: block; font: 13px/1.5 var(--mono); padding: 10px 12px;
+    background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+    user-select: all; overflow-wrap: anywhere; margin: 12px 0; white-space: pre-wrap;
+  }
+  .machine { display: flex; gap: 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+  .machine div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .section { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; }
+
+  /* The lettering is dark brown, so dark mode gives it a thin light outline. */
+  .logo { display: block; }
+  @media (prefers-color-scheme: dark) { .logo { filter: drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2); } }
+  #login { max-width: 340px; margin: 16vh auto; padding-top: 20px; border-top: 2px solid var(--ink); }
+  #login .logo { margin-bottom: 8px; }
+  [role=alert] { color: var(--bad); margin: 0; min-height: 1.4em; font-size: 13px; }
+  @media (max-width: 640px) { .two { grid-template-columns: 1fr; } #q { width: 100%; } }
+</style>
+<main>
+  <form id="login" hidden>
+    <img class="logo" src="/logo.png" alt="" width="72" height="72">
+    <h1>Arnold</h1>
+    <label>Admin token <input id="token" type="password" autocomplete="current-password" required></label>
+    <button class="primary">Sign in</button>
+    <p role="alert" id="login-error"></p>
+  </form>
+  <section id="app" hidden>
+    <header>
+      <img class="logo" src="/logo.png" alt="" width="36" height="36">
+      <h1>Arnold</h1>
+      <button id="webhooks-btn">Webhooks</button>
+      <button id="releases-btn">Releases</button>
+      <button id="audit-btn">Audit</button>
+      <button id="ai">AI access</button>
+      <button id="logout">Sign out</button>
+    </header>
+    <div class="toolbar">
+      <input id="q" type="search" placeholder="Email, product, plan or key" aria-label="Search licenses">
+      <select id="mode-filter" aria-label="Filter by mode">
+        <option value="">All modes</option>
+        <option value="node_locked">Node-locked</option>
+        <option value="floating">Floating</option>
+        <option value="trial">Trial</option>
+        <option value="offline">Offline</option>
+      </select>
+      <span class="spacer"></span>
+      <button id="export-csv">Export CSV</button>
+      <button id="bulk-btn">Bulk create</button>
+      <button class="primary" id="new">New license</button>
+    </div>
+    <p role="alert" id="error"></p>
+    <div class="scroll">
+      <table><thead><tr><th>License</th><th>Product</th><th>Method</th><th>Status</th><th>Machines</th><th>Expires</th><th>Created</th></tr></thead><tbody id="rows"></tbody></table>
+      <p class="empty" id="empty" hidden></p>
+    </div>
+    <p><button id="more" hidden>Load more</button></p>
+  </section>
+</main>
+
+<dialog id="dialog" aria-labelledby="d-title">
+  <h2 id="d-title"></h2>
+  <code id="d-key"></code>
+  <form id="d-form">
+    <div class="two" id="d-new">
+      <label>Product <input name="product" placeholder="my-app"></label>
+      <label>Email <input name="email" type="email"></label>
+    </div>
+    <div class="two">
+      <label>Licensing method
+        <select name="mode">
+          <option value="node_locked">Node-locked</option>
+          <option value="floating">Floating (concurrent lease)</option>
+          <option value="trial">Trial</option>
+          <option value="offline">Offline (.lic)</option>
+        </select>
+      </label>
+      <label>Plan / Tier <input name="plan" placeholder="pro, team, enterprise" maxlength="100"></label>
+    </div>
+    <label>Feature flags (comma-separated) <input name="features" placeholder="ai, sync, export"></label>
+    <label>Metered quotas JSON <input name="quotas" placeholder='{"api_calls":{"limit":1000,"period":"monthly"}}'></label>
+    <div class="two">
+      <label>Machine limit <input name="max_machines" type="number" min="0" step="1" required></label>
+      <label>Expires (blank for never) <input name="expires" type="date"></label>
+    </div>
+    <div class="two">
+      <label>Floating lease (seconds) <input name="lease_seconds" type="number" min="60" step="1" placeholder="900"></label>
+      <label>Auto-expire stale machines (days) <input name="stale_days" type="number" min="1" step="1" placeholder="None"></label>
+    </div>
+    <div class="two">
+      <label>Perpetual fallback cutoff <input name="fallback" type="date"></label>
+      <label class="check" style="align-self:end;padding-bottom:8px">
+        <input name="evict_lru" type="checkbox"> Auto-evict oldest machine when full (LRU)
+      </label>
+    </div>
+    <label>Notes <textarea name="notes" rows="2" maxlength="2000"></textarea></label>
+    <p role="alert" id="d-error"></p>
+    <div class="row">
+      <button class="primary" id="d-save">Save changes</button>
+      <button type="button" class="danger" id="d-suspend"></button>
+      <button type="button" class="danger" id="d-rotate">Rotate key</button>
+      <button type="button" id="d-close">Close</button>
+    </div>
+  </form>
+  <div id="d-offline" class="section" hidden>
+    <h3 style="margin-top:0">Offline license file (.lic)</h3>
+    <div class="row">
+      <input id="off-machine" placeholder="Machine ID (blank = any machine *)" style="flex:1">
+      <button type="button" id="off-gen">Download .lic</button>
+    </div>
+  </div>
+  <div id="d-machines"></div>
+  <div id="d-usage"></div>
+  <div id="d-audit"></div>
+</dialog>
+
+<dialog id="bulk-dialog" aria-labelledby="bulk-title">
+  <h2 id="bulk-title">Bulk create licenses</h2>
+  <form id="bulk-form" style="margin-top:14px">
+    <div class="two">
+      <label>Product <input name="product" placeholder="my-app" required></label>
+      <label>Quantity (1–200) <input name="count" type="number" min="1" max="200" value="10" required></label>
+    </div>
+    <div class="two">
+      <label>Method
+        <select name="mode">
+          <option value="node_locked">Node-locked</option>
+          <option value="floating">Floating</option>
+          <option value="trial">Trial</option>
+          <option value="offline">Offline</option>
+        </select>
+      </label>
+      <label>Plan <input name="plan" placeholder="pro"></label>
+    </div>
+    <div class="two">
+      <label>Machine limit <input name="max_machines" type="number" min="1" value="3" required></label>
+      <label>Expires <input name="expires" type="date"></label>
+    </div>
+    <label>Notes <input name="notes" placeholder="Batch / promo code notes"></label>
+    <p role="alert" id="bulk-error"></p>
+    <div class="row"><button class="primary">Generate keys</button><button type="button" id="bulk-close">Close</button></div>
+  </form>
+  <pre id="bulk-out" hidden></pre>
+</dialog>
+
+<dialog id="wh-dialog" aria-labelledby="wh-title">
+  <h2 id="wh-title">Outbound webhooks</h2>
+  <p role="alert" id="wh-error"></p>
+  <div id="wh-list" style="margin-top:12px"></div>
+  <form id="wh-form" class="section">
+    <label>Endpoint URL <input name="url" type="url" placeholder="https://example.com/arnold-hook" required></label>
+    <label>Events (comma-separated, * for all) <input name="events" value="*" required></label>
+    <div class="row"><button class="primary">Add webhook</button><button type="button" id="wh-close">Close</button></div>
+  </form>
+  <div id="wh-secret-box" hidden>
+    <p>Copy this HMAC-SHA256 signing secret now. It won't be shown again.</p>
+    <code id="wh-secret"></code>
+  </div>
+</dialog>
+
+<dialog id="rel-dialog" aria-labelledby="rel-title">
+  <h2 id="rel-title">Product releases</h2>
+  <p role="alert" id="rel-error"></p>
+  <div id="rel-list" style="margin-top:12px"></div>
+  <form id="rel-form" class="section">
+    <div class="two">
+      <label>Product <input name="product" placeholder="my-app" required></label>
+      <label>Version <input name="version" placeholder="2.4.0" required></label>
+    </div>
+    <div class="two">
+      <label>Download URL <input name="download_url" type="url" placeholder="https://..."></label>
+      <label>Required plan (optional) <input name="required_plan" placeholder="pro"></label>
+    </div>
+    <label>Release notes <textarea name="notes" rows="2"></textarea></label>
+    <div class="row"><button class="primary">Publish release</button><button type="button" id="rel-close">Close</button></div>
+  </form>
+</dialog>
+
+<dialog id="audit-dialog" aria-labelledby="audit-title">
+  <div class="row" style="margin-bottom:12px">
+    <h2 id="audit-title" style="margin-right:auto">Audit log</h2>
+    <button type="button" id="audit-close">Close</button>
+  </div>
+  <p role="alert" id="audit-error"></p>
+  <div id="audit-list"></div>
+</dialog>
+
+<dialog id="ai-dialog" aria-labelledby="ai-title">
+  <h2 id="ai-title">AI access</h2>
+  <p role="alert" id="ai-error"></p>
+  <h3>Waiting for your approval</h3>
+  <div id="ai-pending"></div>
+  <h3>Connected apps</h3>
+  <div id="ai-tokens"></div>
+  <form id="ai-form" class="section">
+    <label>Connect an app <input name="name" placeholder="Claude on my laptop" maxlength="100" required></label>
+    <label>Access <select name="access"><option value="read">Read only</option><option value="write">Can free up machines and request changes</option></select></label>
+    <div class="row"><button class="primary">Create token</button><button type="button" id="ai-close">Close</button></div>
+  </form>
+  <div id="ai-new" hidden>
+    <p>Copy this token now. It won't be shown again.</p><code id="ai-token"></code>
+    <p class="dim">For Claude Code, run:</p><code id="ai-command"></code>
+  </div>
+  <h3>Recent activity</h3>
+  <div id="ai-recent"></div>
+</dialog>
+
+<script type="module" nonce="__NONCE__">
+const $ = (id) => document.getElementById(id);
+const form = $("d-form"), F = form.elements;
+let token = "";
+try { token = sessionStorage.getItem("admin") ?? ""; } catch {}
+const keep = (t) => { token = t; try { t ? sessionStorage.setItem("admin", t) : sessionStorage.removeItem("admin"); } catch {} };
+let current = null, next = null, listing = 0;
+
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const day = (s) => s ? new Date(s * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) : "Never";
+const modeLabel = (m) => ({ node_locked: "Node-locked", floating: "Floating", trial: "Trial", offline: "Offline" }[m] || m);
+
+async function api(path, method = "GET", body, base = "licenses") {
+  const r = await fetch(location.pathname + "/api/" + base + path, {
+    method, headers: { authorization: "Bearer " + token, "content-type": "application/json" }, body: body && JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({ message: "The server sent an unreadable reply" }));
+  if (r.status === 401) { signOut(); $("login-error").textContent = data.message; }
+  if (!r.ok) throw new Error(data.message);
+  return data;
+}
+
+function signOut() {
+  keep("");
+  for (const id of ["dialog", "ai-dialog", "bulk-dialog", "wh-dialog", "rel-dialog", "audit-dialog"]) $(id).close();
+  $("app").hidden = true; $("login").hidden = false; $("rows").replaceChildren(); $("token").focus();
+}
+
+function status(l) {
+  if (l.suspended) return ["Suspended", true];
+  const expired = l.expires_at && l.expires_at * 1000 <= Date.now();
+  if (!l.paid || expired) {
+    if (l.fallback_until) return ["Fallback", false];
+    return [!l.paid ? "Canceled or refunded" : "Expired", true];
+  }
+  return ["Active", false];
+}
+
+async function list(more = false) {
+  const run = ++listing, q = $("q").value.trim(), mode = $("mode-filter").value;
+  try {
+    const params = { q, ...(mode ? { mode } : {}), ...(more && next ? { before: next } : {}) };
+    const data = await api("?" + new URLSearchParams(params));
+    if (run !== listing) return;
+    $("login").hidden = true; $("app").hidden = false; $("error").textContent = "";
+    if (!more) countAi();
+    if (!more) $("rows").replaceChildren();
+    for (const l of data.licenses) {
+      const [text, off] = status(l);
+      const open = el("button", { className: "link", textContent: l.email || "#" + l.id, onclick: () => show(l.id) });
+      const methodCell = el("td", {}, el("span", { className: "badge", textContent: modeLabel(l.mode) }));
+      if (l.plan) methodCell.append(" ", el("span", { className: "dim", textContent: l.plan }));
+      $("rows").append(el("tr", {}, el("td", {}, open), el("td", { textContent: l.product }), methodCell,
+        el("td", { textContent: text, className: off ? "off" : "" }), el("td", { textContent: `${l.machines} / ${l.max_machines}` }),
+        el("td", { textContent: day(l.expires_at) }), el("td", { textContent: day(l.created_at) })));
+    }
+    next = data.next; $("more").hidden = !next;
+    $("empty").hidden = $("rows").childElementCount > 0;
+    $("empty").textContent = q || mode ? "No licenses match that filter." : "No licenses yet. They appear here after a Stripe purchase, or create one yourself.";
+  } catch (e) { if (token) { $("login").hidden = true; $("app").hidden = false; $("error").textContent = e.message; } }
+}
+
+function fill(l) {
+  current = l;
+  form.reset(); $("d-error").textContent = "";
+  const isNew = !l;
+  $("d-title").textContent = isNew ? "New license" : `${l.email || "License #" + l.id} · ${l.product}`;
+  $("d-new").hidden = !isNew; F.product.required = isNew;
+  $("d-key").hidden = isNew; $("d-key").textContent = l?.key ?? "";
+  F.mode.value = l?.mode ?? "node_locked";
+  F.plan.value = l?.plan ?? "";
+  F.features.value = (l?.features ?? []).join(", ");
+  F.quotas.value = l?.quotas && Object.keys(l.quotas).length ? JSON.stringify(l.quotas) : "";
+  F.max_machines.value = l?.max_machines ?? 3;
+  F.expires.value = l?.expires_at ? new Date(l.expires_at * 1000).toISOString().slice(0, 10) : "";
+  F.lease_seconds.value = l?.lease_seconds ?? "";
+  F.stale_days.value = l?.stale_days ?? "";
+  F.fallback.value = l?.fallback_until ? new Date(l.fallback_until * 1000).toISOString().slice(0, 10) : "";
+  F.evict_lru.checked = Boolean(l?.evict_lru);
+  F.notes.value = l?.notes ?? "";
+  $("d-save").textContent = isNew ? "Create license" : "Save changes";
+  $("d-suspend").hidden = isNew; $("d-suspend").textContent = l?.suspended ? "Lift suspension" : "Suspend";
+  $("d-rotate").hidden = isNew;
+  $("d-offline").hidden = isNew;
+  $("off-machine").value = "";
+  $("d-machines").replaceChildren();
+  $("d-usage").replaceChildren();
+  $("d-audit").replaceChildren();
+  if (!isNew) {
+    $("d-machines").append(el("h3", { textContent: `Machines (${l.machines} / ${l.max_machines})` }));
+    if (!l.activations.length) $("d-machines").append(el("p", { className: "dim", textContent: "Not activated anywhere yet." }));
+    for (const a of l.activations) {
+      const sub = "Last seen " + day(a.last_seen) + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "");
+      $("d-machines").append(el("div", { className: "machine" },
+        el("div", {}, a.name || a.machine_id, el("br"), el("span", { className: "dim", textContent: sub })),
+        el("button", { textContent: "Remove", className: "danger", onclick: () => act(() => api(`/${l.id}/activations?` + new URLSearchParams({ machine_id: a.machine_id }), "DELETE")) })));
+    }
+    if (l.usage?.length) {
+      $("d-usage").append(el("h3", { textContent: "Metered usage" }),
+        ...l.usage.map((u) => el("div", { className: "machine" },
+          el("div", { className: "mono", textContent: `${u.metric} (${u.period}): ${u.used}` }))));
+    }
+    if (l.audit?.length) {
+      $("d-audit").append(el("h3", { textContent: "Recent activity" }),
+        ...l.audit.slice(0, 8).map((ev) => el("div", { className: "machine" },
+          el("div", {}, el("span", { className: "mono", textContent: ev.event }),
+            el("span", { className: "dim", textContent: ` · ${ev.actor} · ${day(ev.created_at)}` })))));
+    }
+  }
+  if (!$("dialog").open) $("dialog").showModal();
+}
+
+const show = (id) => api("/" + id).then(fill).catch((e) => { $("error").textContent = e.message; });
+async function act(change) {
+  try { const r = await change(); fill(await api("/" + (r.id ?? current.id))); list(); }
+  catch (e) { $("d-error").textContent = e.message; }
+}
+
+form.onsubmit = (e) => {
+  e.preventDefault();
+  let quotas = {};
+  if (F.quotas.value.trim()) {
+    try { quotas = JSON.parse(F.quotas.value.trim()); }
+    catch { $("d-error").textContent = "Quotas must be valid JSON"; return; }
+  }
+  const body = {
+    mode: F.mode.value,
+    plan: F.plan.value.trim() || null,
+    features: F.features.value.split(",").map((s) => s.trim()).filter(Boolean),
+    quotas,
+    max_machines: F.max_machines.valueAsNumber,
+    lease_seconds: F.lease_seconds.value ? F.lease_seconds.valueAsNumber : null,
+    stale_days: F.stale_days.value ? F.stale_days.valueAsNumber : null,
+    evict_lru: F.evict_lru.checked,
+    notes: F.notes.value,
+    expires_at: F.expires.value ? Date.parse(F.expires.value + "T23:59:59Z") / 1000 : null,
+    fallback_until: F.fallback.value ? Date.parse(F.fallback.value + "T23:59:59Z") / 1000 : null,
+  };
+  act(() => current ? api("/" + current.id, "PATCH", body) : api("", "POST", { ...body, product: F.product.value, email: F.email.value }));
+};
+$("d-suspend").onclick = () => act(() => api("/" + current.id, "PATCH", { suspended: !current.suspended }));
+$("d-rotate").onclick = () => {
+  if (!confirm("Rotate this license key? The old key will immediately stop working and existing machines will be deactivated.")) return;
+  act(() => api("/" + current.id + "/rotate-key", "POST", { clear_activations: true }));
+};
+$("off-gen").onclick = async () => {
+  $("d-error").textContent = "";
+  try {
+    const machine = $("off-machine").value.trim();
+    const res = await api("/" + current.id + "/offline-file", "POST", machine ? { machine_id: machine } : {});
+    const blob = new Blob([res.license_file], { type: "text/plain" });
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: res.filename });
+    a.click(); URL.revokeObjectURL(a.href);
+  } catch (e) { $("d-error").textContent = e.message; }
+};
+$("d-close").onclick = () => $("dialog").close();
+$("new").onclick = () => fill(null);
+$("more").onclick = () => list(true);
+$("logout").onclick = () => { signOut(); $("login-error").textContent = ""; };
+$("login").onsubmit = (e) => { e.preventDefault(); keep($("token").value.trim()); $("token").value = ""; $("login-error").textContent = ""; list(); };
+
+// Export CSV
+$("export-csv").onclick = async () => {
+  try {
+    const params = new URLSearchParams({ q: $("q").value.trim(), ...($("mode-filter").value ? { mode: $("mode-filter").value } : {}) });
+    const r = await fetch(location.pathname + "/api/licenses/export.csv?" + params, { headers: { authorization: "Bearer " + token } });
+    if (!r.ok) throw new Error("Export failed");
+    const blob = await r.blob();
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "arnold-licenses.csv" });
+    a.click(); URL.revokeObjectURL(a.href);
+  } catch (e) { $("error").textContent = e.message; }
+};
+
+// Bulk create
+$("bulk-btn").onclick = () => { $("bulk-error").textContent = ""; $("bulk-out").hidden = true; $("bulk-dialog").showModal(); };
+$("bulk-close").onclick = () => $("bulk-dialog").close();
+$("bulk-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("bulk-error").textContent = "";
+  const f = e.target.elements;
+  try {
+    const res = await api("/bulk", "POST", {
+      product: f.product.value, count: f.count.valueAsNumber, mode: f.mode.value,
+      plan: f.plan.value.trim() || null, max_machines: f.max_machines.valueAsNumber,
+      expires_at: f.expires.value ? Date.parse(f.expires.value + "T23:59:59Z") / 1000 : null,
+      notes: f.notes.value,
+    });
+    $("bulk-out").textContent = res.licenses.map((l) => l.key).join("\n");
+    $("bulk-out").hidden = false;
+    list();
+  } catch (err) { $("bulk-error").textContent = err.message; }
+};
+
+// Webhooks
+async function loadWebhooks() {
+  const { webhooks } = await api("", "GET", undefined, "webhooks");
+  $("wh-list").replaceChildren(...(webhooks.length ? webhooks.map((w) => el("div", { className: "machine" },
+    el("div", {}, el("span", { className: "mono", textContent: w.url }), el("br"),
+      el("span", { className: "dim", textContent: `${w.events.join(", ")} · ${w.active ? "Active" : "Paused"}${w.last_status != null ? ` · last HTTP ${w.last_status}` : ""}` })),
+    el("button", { textContent: "Test", onclick: async () => { await api(`/${w.id}/test`, "POST", {}, "webhooks"); loadWebhooks(); } }),
+    el("button", { textContent: "Delete", className: "danger", onclick: async () => { await api(`/${w.id}`, "DELETE", undefined, "webhooks"); loadWebhooks(); } }),
+  )) : [el("p", { className: "dim", textContent: "No webhooks configured." })]));
+}
+$("webhooks-btn").onclick = () => { $("wh-secret-box").hidden = true; $("wh-error").textContent = ""; $("wh-dialog").showModal(); loadWebhooks().catch((e) => { $("wh-error").textContent = e.message; }); };
+$("wh-close").onclick = () => $("wh-dialog").close();
+$("wh-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("wh-error").textContent = "";
+  const f = e.target.elements;
+  try {
+    const res = await api("", "POST", { url: f.url.value, events: f.events.value.split(",").map((s) => s.trim()).filter(Boolean) }, "webhooks");
+    e.target.reset();
+    $("wh-secret").textContent = res.secret;
+    $("wh-secret-box").hidden = false;
+    loadWebhooks();
+  } catch (err) { $("wh-error").textContent = err.message; }
+};
+
+// Releases
+async function loadReleases() {
+  const { releases } = await api("", "GET", undefined, "releases");
+  $("rel-list").replaceChildren(...(releases.length ? releases.map((r) => el("div", { className: "machine" },
+    el("div", {}, `${r.product} ${r.version}${r.required_plan ? ` (${r.required_plan})` : ""}`, el("br"),
+      el("span", { className: "dim", textContent: `Released ${day(r.released_at)}${r.download_url ? " · " + r.download_url : ""}` })),
+    el("button", { textContent: "Delete", className: "danger", onclick: async () => { await api(`/${r.id}`, "DELETE", undefined, "releases"); loadReleases(); } }),
+  )) : [el("p", { className: "dim", textContent: "No releases published yet." })]));
+}
+$("releases-btn").onclick = () => { $("rel-error").textContent = ""; $("rel-dialog").showModal(); loadReleases().catch((e) => { $("rel-error").textContent = e.message; }); };
+$("rel-close").onclick = () => $("rel-dialog").close();
+$("rel-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("rel-error").textContent = "";
+  const f = e.target.elements;
+  try {
+    await api("", "POST", {
+      product: f.product.value, version: f.version.value,
+      download_url: f.download_url.value || null, required_plan: f.required_plan.value || null, notes: f.notes.value,
+    }, "releases");
+    e.target.reset();
+    loadReleases();
+  } catch (err) { $("rel-error").textContent = err.message; }
+};
+
+// Audit log
+$("audit-btn").onclick = async () => {
+  $("audit-error").textContent = "";
+  $("audit-dialog").showModal();
+  try {
+    const { events } = await api("", "GET", undefined, "audit");
+    $("audit-list").replaceChildren(...(events.length ? events.map((ev) => el("div", { className: "machine" },
+      el("div", {}, el("span", { className: "mono", textContent: ev.event }),
+        ev.license_id ? ` · #${ev.license_id}${ev.product ? " (" + ev.product + ")" : ""}` : "",
+        el("br"), el("span", { className: "dim", textContent: `${ev.actor} · ${day(ev.created_at)}` }))))
+      : [el("p", { className: "dim", textContent: "No audit events yet." })]));
+  } catch (err) { $("audit-error").textContent = err.message; }
+};
+$("audit-close").onclick = () => $("audit-dialog").close();
+
+// AI access
+const ai = (path = "", method, body) => api(path, method, body, "ai");
+const hideToken = () => { $("ai-new").hidden = true; $("ai-token").textContent = $("ai-command").textContent = ""; };
+function closeAi() { $("ai-dialog").close(); hideToken(); }
+const aiLabel = (n) => { $("ai").textContent = n ? `AI access (${n})` : "AI access"; };
+const countAi = () => ai().then((d) => aiLabel(d.pending.length)).catch(() => {});
+
+function describe(r) {
+  const a = r.args, who = `${r.email || "license #" + r.license_id} (${r.product}, #${r.license_id})`;
+  if (r.action === "create") {
+    const meta = [modeLabel(a.mode || "node_locked"), a.plan, `${a.max_machines} machine(s)`,
+      a.expires_on ? "valid through " + a.expires_on : "never expires",
+      a.fallback_on && "releases up to " + a.fallback_on + " work forever", a.features?.length && "features: " + a.features.join(" + "),
+      a.lease_seconds && `${a.lease_seconds}s lease`, a.stale_days && `drops machines idle ${a.stale_days} days`,
+      a.evict_lru && "replaces the oldest machine when full"].filter(Boolean).join(", ");
+    return [`Create a ${a.product} license for ${a.email || "nobody in particular"}`, `${meta}${a.notes ? `. Notes: ${a.notes}` : ""}`];
+  }
+  if (r.action === "free_machine") return [`Freed machine ${a.machine_id} on ${who}`, ""];
+  if (r.action === "rotate_key") return [`Replace the license key of ${who}`, `The old key stops working${a.clear_activations ? " and all machines are signed out" : ""}. The AI will see the new key. Reason given by the AI: ${a.reason}`];
+  return [`${r.action === "suspend" ? "Suspend" : "Lift the suspension on"} ${who}`, `Reason given by the AI: ${a.reason}`];
+}
+const line = (title, sub, ...buttons) => el("div", { className: "machine" },
+  el("div", {}, title, el("br"), el("span", { className: "dim", textContent: sub })), ...buttons);
+const orNone = (nodes, text) => nodes.length ? nodes : [el("p", { className: "dim", textContent: text })];
+
+async function loadAi() {
+  const d = await ai();
+  aiLabel(d.pending.length);
+  $("ai-pending").replaceChildren(...orNone(d.pending.map((r) => {
+    const [title, detail] = describe(r);
+    const decide = (approve) => () => aiAct(async () => { await ai("/requests/" + r.id, "POST", { approve }); list(); });
+    return line(title, `${detail} · asked by ${r.token}`, el("button", { textContent: "Reject", onclick: decide(false) }),
+      el("button", { textContent: "Approve", className: "primary", onclick: decide(true) }));
+  }), "Nothing is waiting."));
+  $("ai-tokens").replaceChildren(...orNone(d.tokens.map((t) => line(t.name,
+    `${t.can_write ? "Can request changes" : "Read only"} · ${t.last_used ? "last used " + day(t.last_used) : "never used"}`,
+    el("button", { textContent: "Revoke", className: "danger", onclick: () => aiAct(() => ai("/tokens/" + t.id, "DELETE")) }))), "No apps connected yet."));
+  $("ai-recent").replaceChildren(...orNone(d.recent.map((r) => line(describe(r)[0],
+    `${r.status === "done" ? "Done" : "Rejected"} · ${r.token} · ${day(r.created_at)}`)), "No changes yet."));
+}
+async function aiAct(change) {
+  $("ai-error").textContent = "";
+  try { await change(); } catch (e) { $("ai-error").textContent = e.message; }
+  try { await loadAi(); } catch (e) { $("ai-error").textContent = e.message; }
+}
+$("ai").onclick = () => { hideToken(); $("ai-dialog").showModal(); aiAct(async () => {}); };
+$("ai-close").onclick = closeAi;
+$("ai-dialog").onclose = hideToken;
+$("ai-form").onsubmit = (e) => {
+  e.preventDefault();
+  const f = e.target.elements;
+  aiAct(async () => {
+    const { token: made } = await ai("/tokens", "POST", { name: f.name.value, can_write: f.access.value === "write" });
+    e.target.reset();
+    $("ai-token").textContent = made;
+    $("ai-command").textContent = `claude mcp add --transport http arnold ${location.origin}/mcp --header "Authorization: Bearer ${made}"`;
+    $("ai-new").hidden = false;
+  });
+};
+let timer; $("q").oninput = () => { clearTimeout(timer); timer = setTimeout(() => list(), 250); };
+$("mode-filter").onchange = () => list();
+token ? list() : signOut();
+</script>
+</html>

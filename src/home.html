@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Arnold — Open-Source Software Licensing</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style nonce="__NONCE__">
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f3ef, #0e100f);
+    --surface: light-dark(#ffffff, #141715);
+    --line: light-dark(#d2d0c8, #282c29);
+    --ink: light-dark(#111210, #ecebe6);
+    --dim: light-dark(#5b5d58, #8c9088);
+    --accent: light-dark(#0a5c40, #4fd1a1);
+    --on-accent: light-dark(#ffffff, #071912);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "Helvetica Neue", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; border-radius: 0 !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  main { max-width: 820px; margin: 0 auto; padding: 40px 24px 72px; }
+  header { display: flex; align-items: center; gap: 12px; padding-bottom: 16px; border-bottom: 2px solid var(--ink); margin-bottom: 40px; }
+  header span { font: 700 15px/1 var(--sans); letter-spacing: 0.14em; text-transform: uppercase; margin-right: auto; }
+  nav { display: flex; gap: 16px; font: 600 12px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.08em; }
+  a { color: var(--ink); text-decoration: none; }
+  nav a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 4px; }
+  h1 { font-size: clamp(28px, 5vw, 42px); line-height: 1.1; letter-spacing: -0.025em; margin: 0 0 16px; max-width: 18ch; }
+  .lead { font-size: 17px; color: var(--dim); max-width: 58ch; margin: 0 0 28px; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 48px; }
+  .btn {
+    display: inline-block; padding: 10px 16px; border: 1px solid var(--ink);
+    font: 600 13px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.06em;
+  }
+  .btn.primary { background: var(--ink); color: var(--bg); }
+  .btn.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .btn:hover { background: var(--surface); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); border-top: 2px solid var(--ink); }
+  .cell { padding: 18px 18px 18px 0; border-bottom: 1px solid var(--line); }
+  .cell h2 { font: 600 11px/1.2 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); margin: 0 0 8px; }
+  .cell p { margin: 0; font-size: 14px; color: var(--dim); }
+  footer { margin-top: 40px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; font: 12px var(--mono); color: var(--dim); }
+  /* The lettering is dark brown, so dark mode gives it a thin light outline. */
+  .logo { display: block; }
+  @media (prefers-color-scheme: dark) { .logo { filter: drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2); } }
+</style>
+<main>
+  <header>
+    <img class="logo" src="/logo.png" alt="" width="34" height="34">
+    <span>Arnold</span>
+    <nav>
+      <a href="/portal">Portal</a>
+      <a href="/v1/openapi.json">OpenAPI</a>
+      <a href="/.well-known/jwks.json">JWKS</a>
+    </nav>
+  </header>
+
+  <h1>Open-source software licensing on Cloudflare.</h1>
+  <p class="lead">
+    Sell and verify licenses with Stripe, Ed25519 offline tokens, floating leases, feature flags,
+    perpetual fallback, metered quotas, and release gating — running on Workers and D1.
+  </p>
+
+  <div class="actions">
+    <a class="btn primary" href="/portal">Customer Portal</a>
+    <a class="btn" href="/v1/openapi.json">API Spec (OpenAPI 3.1)</a>
+  </div>
+
+  <section class="grid">
+    <div class="cell">
+      <h2>Licensing Methods</h2>
+      <p>Node-locked seats, floating concurrent leases, machine-bound trials, and air-gapped .lic files.</p>
+    </div>
+    <div class="cell">
+      <h2>Offline Ed25519</h2>
+      <p>Verify tokens, plans, feature flags, and perpetual fallback windows offline with JS, Go, Python, and Rust SDKs.</p>
+    </div>
+    <div class="cell">
+      <h2>Metered &amp; Releases</h2>
+      <p>Enforce monthly or lifetime usage quotas and gate software updates by version release date.</p>
+    </div>
+    <div class="cell">
+      <h2>Webhooks &amp; Audit</h2>
+      <p>Full Stripe sync, dispute handling, HMAC-signed outbound webhooks, audit logs, and MCP support.</p>
+    </div>
+  </section>
+
+  <footer>
+    <span>MIT Licensed · Cloudflare Workers + D1</span>
+    <span><a href="/v1/public-key">Public Key</a></span>
+  </footer>
+</main>
+</html>

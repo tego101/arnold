@@ -1,0 +1,15 @@
+node_modules
+.wrangler
+.DS_Store
+
+# Secrets and settings for your own deployment
+*.vars
+*.env
+.env*
+deploy.json
+wrangler.prod.json
+
+# Client build output
+target
+__pycache__
+*.pyc

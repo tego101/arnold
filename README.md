@@ -1,0 +1,145 @@
+<div align="center">
+
+<img src="public/logo.png" alt="Arnold" width="220">
+
+# Arnold
+
+**An open-source software licensing server that runs on your own Cloudflare account.**
+
+Stripe handles the payments. Arnold handles the keys.
+
+[![CI](https://github.com/tego101/arnold/actions/workflows/ci.yml/badge.svg)](https://github.com/tego101/arnold/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0a5c40.svg)](LICENSE)
+
+[Quick start](#quick-start) · [Add it to your app](#add-it-to-your-app) · [Use it from Claude](#manage-it-from-an-ai-app) · [API](docs/api.md) · [Stripe](docs/stripe.md)
+
+</div>
+
+![Arnold's admin page, listing five licenses with their plan, status and machines](docs/images/admin.png)
+
+## Why Arnold
+
+You built an app and want to sell it. Arnold issues a key when someone pays, limits how many machines it works on, and lets your app check it **without an internet connection**. You own the server, the data and the signing key.
+
+- **Sell:** Stripe purchases and subscriptions turn into license keys. Refunds and cancellations are handled too.
+- **Every common license type:** per machine, floating seats, free trials and offline license files.
+- **Plans and features:** sell Basic and Pro from one app, with feature flags signed into the license and optional usage quotas.
+- **Perpetual fallback:** a subscriber who cancels keeps the versions they paid for.
+- **Works offline:** licenses are signed with Ed25519 and checked on the customer's machine.
+- **Customers help themselves:** they can see their license and free up an old machine at `/portal`.
+- **Manage it by chatting:** connect Claude Code or another MCP app. Creating or suspending a license waits for your approval.
+- **Small:** one Cloudflare Worker and one D1 database. Low-volume use fits Cloudflare's free plan.
+
+## Quick start
+
+You need [Node 22+](https://nodejs.org) and a [Cloudflare](https://dash.cloudflare.com/sign-up) account.
+
+```sh
+git clone https://github.com/tego101/arnold.git
+cd arnold
+npm install
+npx wrangler login
+npm run setup -- licenses.example.com
+```
+
+Use a domain that's on your Cloudflare account, or leave it out to get a free `workers.dev` address. Setup creates the database and signing keys, deploys Arnold, and prints your private admin address.
+
+> [!IMPORTANT]
+> Back up `.prod.vars` in a password manager. If you lose `LICENSE_PRIVATE_KEY`, every app you shipped needs a new public key. If you lose `KEY_SECRET`, you can't show customers their keys again.
+
+You can create licenses by hand right away. To sell them, [connect Stripe](docs/stripe.md).
+
+## Add it to your app
+
+There are small clients for [JavaScript](clients/js), [Go](clients/go), [Python](clients/python) and [Rust](clients/rust). They aren't on package registries yet, so copy the one you need. The Rust client only checks licenses offline; make its server calls with any HTTP library.
+
+```js
+import { call, hasFeature, verify } from "./license.mjs";
+
+const SERVER = "https://licenses.example.com";
+const publicKey = "..."; // the "x" value from /v1/public-key. Build it into your app.
+const product = "my-app";
+
+// Once, when the customer enters their key. Save the token.
+const { token } = await call(SERVER, "activate", { key, product, machineId });
+
+// Every time the app starts. No network needed.
+const license = await verify(token, { publicKey, product, machineId });
+if (!license) showActivationScreen();
+if (hasFeature(license, "export")) enableExport();
+```
+
+Then keep the token fresh:
+
+- **Per machine:** call `refresh` about once a day and save the new token.
+- **Floating seats:** call `heartbeat` before the lease runs out (15 minutes by default) and `release` when the app closes.
+- **Server unreachable, or a 5xx error:** carry on with the saved token until it expires, after 14 days by default.
+- **A 403 or 404:** the license has ended.
+
+That also means a canceled license can keep working offline until its last token expires.
+
+## Manage it from an AI app
+
+Arnold is also an [MCP](https://modelcontextprotocol.io) server. Open **AI access** on the admin page, create a token, and connect any MCP app that can send a bearer token. For Claude Code:
+
+```sh
+claude mcp add --transport http arnold https://licenses.example.com/mcp --header "Authorization: Bearer arn_..."
+```
+
+Then ask things like *"who's at their machine limit?"* or *"make a one-year Pro license for beta@example.com."*
+
+![Two requests from an AI app waiting for approval, each with Reject and Approve buttons](docs/images/ai.png)
+
+| The AI can | Read-only token | Full token |
+|---|---|---|
+| Search licenses and see their machines | Yes | Yes |
+| Free up a machine | No | Yes, right away |
+| Create or suspend a license, or replace its key | No | Only after you approve it |
+
+Approval happens inside Arnold, so an AI app set to auto-approve can't skip it. An AI never sees existing keys, but it can see customer emails, notes and machine names. Apps that need an OAuth sign-in can't connect yet.
+
+## The customer portal
+
+![The customer portal, showing a Pro license, its features and two active machines](docs/images/portal.png)
+
+Customers sign in with their license key. Anyone who has the key can free up its machines and open the Stripe billing page, so keep that in mind when a whole team shares one.
+
+## How it works
+
+```mermaid
+flowchart LR
+  Buyer -->|pays| Stripe
+  Stripe -->|webhook| Arnold["Arnold (Worker + D1)"]
+  Arnold -->|license key| Buyer
+  App["Your app"] -->|key + machine| Arnold
+  Arnold -->|signed token| App
+  App -->|checks offline| App
+```
+
+Arnold stores a hash of each key, never the key itself. It works keys out again from `KEY_SECRET` when you need to see one.
+
+No client-side check can stop someone who is willing to modify your app. Arnold keeps honest customers honest and makes paying easy.
+
+## Update
+
+```sh
+git pull && npm install && npm run db:migrate && npm run deploy
+```
+
+Your settings live in `deploy.json` and `.prod.vars`. Git ignores both, so updating never touches them.
+
+## Develop
+
+```sh
+npm install
+npm run keygen    # writes .dev.vars
+npm run dev       # http://localhost:8787
+npm run check
+npm test          # needs Go; runs the real Worker and D1 against a fake Stripe
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Found a security problem? Please [report it privately](https://github.com/tego101/arnold/security/advisories/new) instead of opening an issue.
+
+## License
+
+[MIT](LICENSE)
