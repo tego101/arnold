@@ -41,7 +41,21 @@
   .cell { padding: 20px 18px 20px 0; border-bottom: 1px solid var(--line); }
   .cell h2 { font: 600 11px/1.2 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); margin: 0 0 8px; }
   .cell p { margin: 0; font-size: 14px; color: var(--dim); }
-  footer { margin-top: 40px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; font: 12px var(--mono); color: var(--dim); }
+  .costs { margin-top: 48px; }
+  .costs h2 { font-size: 20px; letter-spacing: -0.015em; margin: 0 0 6px; }
+  .costs .sub { margin: 0 0 18px; font-size: 14px; color: var(--dim); max-width: 62ch; }
+  .table-wrap { overflow-x: auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 12px 14px; white-space: nowrap; }
+  th:first-child, td:first-child { padding-left: 0; }
+  th:last-child, td:last-child { padding-right: 0; }
+  th { font: 600 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); border-bottom: 1px solid var(--line); }
+  tbody tr { border-top: 1px solid var(--line); }
+  tbody tr:first-child { border-top: 0; }
+  .cf { color: var(--accent); font: 600 14px var(--mono); }
+  .vps { color: var(--dim); font: 500 14px var(--mono); }
+  .note { margin: 12px 0 0; font: 12px/1.6 var(--mono); color: var(--dim); }
+  footer { margin-top: 44px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; font: 12px var(--mono); color: var(--dim); }
   /* The lettering is dark brown, so dark mode gives it a thin light outline. */
   .logo { display: block; }
   @media (prefers-color-scheme: dark) { .logo { filter: drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2); } }
@@ -72,20 +86,73 @@
   <section class="grid">
     <div class="cell">
       <h2>Licensing Methods</h2>
-      <p>Node-locked seats, floating concurrent leases, machine-bound trials, and air-gapped .lic files.</p>
+      <p>Node-locked, floating leases, AI burst seats, Active-Days banks, device-flow (/device), trials, and offline .lic files.</p>
     </div>
     <div class="cell">
       <h2>Offline Ed25519</h2>
-      <p>Verify tokens, plans, feature flags, and perpetual fallback windows offline with JS, Go, Python, and Rust SDKs.</p>
+      <p>Verify tokens, plans, features, domains, and perpetual fallback offline with JS, Go, Python, Rust, Swift, C#, and C++ SDKs.</p>
     </div>
     <div class="cell">
       <h2>Metered &amp; Releases</h2>
-      <p>Enforce monthly or lifetime usage quotas and gate software updates by version release date.</p>
+      <p>Enforce monthly/lifetime usage quotas, R2 license-gated downloads ($0 egress), and Tauri/Electron/Sparkle updater feeds.</p>
     </div>
     <div class="cell">
       <h2>Webhooks &amp; Audit</h2>
-      <p>Full Stripe sync, dispute handling, HMAC-signed outbound webhooks, audit logs, and MCP support.</p>
+      <p>Stripe + MoR webhooks, dispute handling, HMAC outbound webhooks, audit logs, vouchers (/redeem), and MCP support.</p>
     </div>
+  </section>
+
+  <section class="costs" aria-labelledby="costs-title">
+    <h2 id="costs-title">Projected hosting cost by scale</h2>
+    <p class="sub">
+      Because apps verify Ed25519 tokens offline on startup and only refresh ~1×/day, Arnold stays free at indie scale and pennies at high scale — with zero VPS patching, backups, or egress bills.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Scale (active seats)</th>
+            <th>API calls / mo</th>
+            <th>Cloudflare (Workers + D1)</th>
+            <th>Self-hosted VPS</th>
+            <th>Difference</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Indie</strong> · up to 2,500</td>
+            <td class="vps">~75k</td>
+            <td class="cf">$0 / mo</td>
+            <td class="vps">$6–$12 / mo</td>
+            <td>Free tier + zero ops</td>
+          </tr>
+          <tr>
+            <td><strong>Growing</strong> · 25,000</td>
+            <td class="vps">~750k</td>
+            <td class="cf">$0–$5 / mo</td>
+            <td class="vps">$20–$45 / mo</td>
+            <td>~85–100% cheaper</td>
+          </tr>
+          <tr>
+            <td><strong>Scale</strong> · 250,000</td>
+            <td class="vps">~7.5M</td>
+            <td class="cf">$5 / mo</td>
+            <td class="vps">$80–$180 / mo</td>
+            <td>Global edge, no HA cluster</td>
+          </tr>
+          <tr>
+            <td><strong>High-volume</strong> · 1,000,000</td>
+            <td class="vps">~30M</td>
+            <td class="cf">~$12 / mo</td>
+            <td class="vps">$200–$450 / mo</td>
+            <td>~$188–$438/mo saved</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">
+      Estimates assume 1 daily token refresh per seat (~30 req/mo). Cloudflare Free includes 100k req/day &amp; 100k D1 writes/day; Workers Paid ($5/mo) includes 10M req/mo &amp; 50M D1 writes/mo. Optional R2 release hosting includes 10 GB &amp; $0 egress. VPS estimates reflect typical single-node to HA Postgres + backups + bandwidth costs.
+    </p>
   </section>
 
   <footer>
