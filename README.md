@@ -174,6 +174,21 @@ You can also connect these, which all have a free tier:
 
 See [docs/cloudflare.md](docs/cloudflare.md).
 
+## Projected hosting cost
+
+Because apps verify Ed25519 tokens offline on startup and only refresh about once a day (~30 requests/seat/month), Arnold fits Cloudflare's free tier at indie scale and stays pennies at high scale — with zero VPS patching, backups, or egress bills:
+
+| Scale (active seats) | API calls / mo | Cloudflare (Workers + D1) | Self-hosted VPS | Difference |
+|---|---:|---|---|---|
+| **Indie** · up to 2,500 | ~75k | **$0 / mo** | $6–$12 / mo | Free tier + zero ops |
+| **Growing** · 25,000 | ~750k | **$0–$5 / mo** | $20–$45 / mo | ~85–100% cheaper |
+| **Scale** · 250,000 | ~7.5M | **$5 / mo** | $80–$180 / mo | Global edge, no HA cluster |
+| **High-volume** · 1,000,000 | ~30M | **~$12 / mo** | $200–$450 / mo | ~$188–$438/mo saved |
+
+Cloudflare Free includes 100k requests/day and 100k D1 writes/day; Workers Paid ($5/mo) includes 10M requests/mo and 50M D1 writes/mo. Optional R2 release hosting includes 10 GB and $0 egress.
+
+![Arnold — Open-source software licensing on Cloudflare for $0/mo](brand/arnold-social.png)
+
 ## How it works
 
 ```mermaid
