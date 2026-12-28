@@ -5,7 +5,7 @@ import Stripe from "stripe";
 import adminPage from "./admin.html";
 import { aiAdmin, mcp } from "./ai";
 import { b64url, deriveKey, hashKey, publicJwks, secretEquals, signJwt } from "./crypto";
-import { checkRateLimit, isSafeExternalUrl, recordEvent, sendWebhook } from "./events";
+import { checkRateLimit, hmacHex, isSafeExternalUrl, recordEvent, sendWebhook } from "./events";
 import homePage from "./home.html";
 import demoPage from "./demo.html";
 import { openApiSpec } from "./openapi";
@@ -156,23 +156,67 @@ app.get("/", (c) => {
   );
 });
 
-app.get("/demo", (c) => {
+const DEMO_LICENSE_TTL = 900; // 15 minutes
+const DEMO_TOKEN_TTL = 300;   // 5-minute JWT cap for demo licenses
+const DEMO_PAGE_TOKEN_TTL = 600; // 10-minute page-bound token for /demo UI
+const DEMO_MAX_ACTIVE = 50;   // Global cap on concurrent active demo licenses
+
+async function makeDemoPageToken(secret: string, ts = now()): Promise<string> {
+  const sig = await hmacHex(secret, `demo-page:${ts}`);
+  return `${ts}.${sig}`;
+}
+
+async function verifyDemoPageToken(secret: string, raw: string | undefined): Promise<boolean> {
+  if (!raw) return false;
+  const [tsStr, sig] = raw.split(".");
+  if (!tsStr || !sig || !/^\d+$/.test(tsStr)) return false;
+  const ts = Number(tsStr);
+  const age = now() - ts;
+  if (age < -60 || age > DEMO_PAGE_TOKEN_TTL) return false;
+  const expected = await hmacHex(secret, `demo-page:${ts}`);
+  return secretEquals(sig, expected);
+}
+
+app.get("/demo", async (c) => {
   if (c.env.DEMO_MODE !== "1") return c.notFound();
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  const demoToken = await makeDemoPageToken(c.env.KEY_SECRET);
+  c.header("Cache-Control", "no-store");
   c.header("Content-Security-Policy",
     `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
-  return c.html(demoPage.replaceAll("__NONCE__", nonce));
+  return c.html(demoPage.replaceAll("__NONCE__", nonce).replaceAll("__DEMO_TOKEN__", demoToken));
 });
 
 app.post("/v1/demo/issue", async (c) => {
   if (c.env.DEMO_MODE !== "1") return fail(c, 404, "not_found", "Demo mode is not enabled");
+
+  // Require a fresh token embedded in GET /demo and reject cross-origin requests
+  // so external apps cannot abuse the demo server as a free licensing backend.
+  const reqOrigin = c.req.header("origin");
+  if (reqOrigin && reqOrigin !== new URL(c.req.url).origin) {
+    return fail(c, 403, "forbidden_origin", "Demo keys can only be minted from the demo page");
+  }
+  if (!(await verifyDemoPageToken(c.env.KEY_SECRET, c.req.header("x-demo-token")))) {
+    return fail(c, 403, "demo_token_required", "Reload the /demo page to mint a sandbox license");
+  }
+
+  // Strict per-IP hourly limit (5 demo licenses/hour) when rate limiting is enabled.
+  const rlEnabled = c.env.RATE_LIMIT_PER_MIN === undefined || Number(c.env.RATE_LIMIT_PER_MIN) > 0;
+  if (rlEnabled) {
+    const rl = await checkRateLimit(c.env.DB, `demo_issue_hr:${clientIp(c)}`, 5, 3600);
+    if (!rl.allowed) {
+      c.header("Retry-After", String(Math.max(1, rl.resetAt - now())));
+      return fail(c, 429, "rate_limited", "Demo limit reached (5 sandbox keys per hour). Self-host Arnold for unlimited use.");
+    }
+  }
+
   const body = await readBody(c);
   const rawMode = str(body.mode) ?? "node_locked";
   const mode: LicenseMode = VALID_MODES.has(rawMode as LicenseMode) ? (rawMode as LicenseMode) : "node_locked";
   const product = "demo-app";
   const ts = now();
 
-  // Opportunistically clean up expired demo licenses and ensure demo releases exist.
+  // Purge expired demo licenses and ensure demo releases exist.
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM licenses WHERE source_id LIKE 'demo:%' AND expires_at IS NOT NULL AND expires_at <= ?").bind(ts),
     c.env.DB.prepare(
@@ -186,9 +230,17 @@ app.post("/v1/demo/issue", async (c) => {
     ).bind(product, ts - 86400),
   ]);
 
+  // Global active demo license cap so D1 stays tiny even under distributed traffic.
+  const activeCount = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM licenses WHERE source_id LIKE 'demo:%'",
+  ).first<{ n: number }>();
+  if ((activeCount?.n ?? 0) >= DEMO_MAX_ACTIVE) {
+    return fail(c, 429, "demo_busy", "The public demo sandbox is currently at capacity. Please try again in a few minutes.");
+  }
+
   const sourceId = `demo:${crypto.randomUUID()}`;
   const key = await deriveKey(c.env.KEY_SECRET, sourceId);
-  const expiresAt = ts + 86400; // 24-hour sandbox license
+  const expiresAt = ts + DEMO_LICENSE_TTL; // 15-minute sandbox license
   const fallbackUntil = ts - 86400 * 30; // Between 1.0.0 and 2.0.0 to demonstrate perpetual fallback
   const leaseSeconds = mode === "floating" ? 120 : null;
   const maxMachines = mode === "floating" ? 1 : 2;
@@ -199,7 +251,7 @@ app.post("/v1/demo/issue", async (c) => {
   const created = await c.env.DB.prepare(
     `INSERT INTO licenses (key_hash, source_id, product, email, max_machines, expires_at, notes,
                            mode, plan, features, quotas, lease_seconds, fallback_until)
-     VALUES (?, ?, ?, 'demo@arnold.tego.dev', ?, ?, 'Interactive 24h demo license', ?, ?, ?, ?, ?, ?) RETURNING *`,
+     VALUES (?, ?, ?, 'demo@arnold.tego.dev', ?, ?, 'Interactive 15m demo license', ?, ?, ?, ?, ?, ?) RETURNING *`,
   ).bind(
     await hashKey(key), sourceId, product, maxMachines, expiresAt,
     mode, plan, JSON.stringify(features), JSON.stringify(quotas), leaseSeconds, fallbackUntil,
@@ -222,6 +274,7 @@ app.post("/v1/demo/issue", async (c) => {
     lease_seconds: leaseSeconds,
     expires_at: expiresAt,
     fallback_until: fallbackUntil,
+    demo: true,
     ...(offlineFile ? { offline_file: offlineFile } : {}),
   }, 201);
 });
@@ -312,6 +365,11 @@ async function issueToken(c: C, l: License, machine: string, opts: { fallbackOnl
     exp = l.expires_at ? Math.min(defaultWindow, l.expires_at) : defaultWindow;
   }
 
+  const isDemo = l.source_id.startsWith("demo:");
+  if (isDemo && !opts.offline) {
+    exp = Math.min(exp, iat + DEMO_TOKEN_TTL);
+  }
+
   const features = parseFeaturesJson(l.features);
   const claims: Record<string, unknown> = {
     sub: String(l.id),
@@ -326,6 +384,7 @@ async function issueToken(c: C, l: License, machine: string, opts: { fallbackOnl
   if (l.fallback_until) claims.fallback_until = l.fallback_until;
   if (opts.fallbackOnly) claims.fallback_only = true;
   if (opts.offline) claims.offline = true;
+  if (isDemo) claims.demo = true;
 
   const jwt = await signJwt(c.env.LICENSE_PRIVATE_KEY, claims);
   return {
@@ -597,6 +656,7 @@ app.post("/v1/trial", async (c) => {
 });
 
 app.post("/v1/checkout", async (c) => {
+  if (c.env.DEMO_MODE === "1") return fail(c, 403, "demo_mode", "Checkout is disabled on the public demo");
   const priceId = str((await readBody(c)).price_id);
   if (!priceId) return fail(c, 400, "bad_request", "price_id is required");
   const stripe = stripeClient(c.env);

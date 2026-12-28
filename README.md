@@ -38,7 +38,7 @@ You built an app and want to sell it. Arnold issues a key when someone pays, lim
 
 Try Arnold without deploying anything at **[arnold.tego.dev/demo](https://arnold.tego.dev/demo)**:
 
-- Mint a 24-hour sandbox license for `demo-app` in **node-locked**, **floating**, **trial**, or **offline `.lic`** mode.
+- Mint a 15-minute sandbox license for `demo-app` in **node-locked**, **floating**, **trial**, or **offline `.lic`** mode.
 - Activate, heartbeat, and deactivate machines live and verify the returned **Ed25519 JWT** offline right in your browser.
 - Test **metered quotas** (`5 api_calls / month`), **release & perpetual fallback gating**, the **[Customer Portal](https://arnold.tego.dev/portal)**, and the **[OpenAPI 3.1 spec](https://arnold.tego.dev/v1/openapi.json)**.
 

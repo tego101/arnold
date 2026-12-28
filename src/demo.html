@@ -86,7 +86,7 @@
 
   <h2>Interactive Licensing Sandbox</h2>
   <p class="lead">
-    Mint a real 24-hour sandbox license for <strong>demo-app</strong>, activate machines, verify Ed25519 tokens offline
+    Mint a real 15-minute sandbox license for <strong>demo-app</strong>, activate machines, verify Ed25519 tokens offline
     right in your browser via Web Crypto, test metered quotas, and check release gating.
   </p>
 
@@ -97,7 +97,7 @@
       <option value="trial">Trial (plan: trial)</option>
       <option value="offline">Offline .lic (wildcard *)</option>
     </select>
-    <button class="primary" id="issue">Mint 24h Demo License</button>
+    <button class="primary" id="issue">Mint 15m Demo License</button>
     <a id="open-portal" href="/portal" style="margin-left:auto;color:var(--accent);font:600 12px var(--mono);text-transform:uppercase;letter-spacing:0.06em" hidden>Open in Portal →</a>
   </div>
   <p role="alert" id="err"></p>
@@ -179,10 +179,12 @@ async function verifyOffline(token, machineId) {
   }
 }
 
-async function callApi(path, body) {
+const DEMO_TOKEN = "__DEMO_TOKEN__";
+
+async function callApi(path, body, extraHeaders = {}) {
   $("err").textContent = "";
   const r = await fetch(path, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    method: "POST", headers: { "content-type": "application/json", ...extraHeaders }, body: JSON.stringify(body),
   });
   const data = await r.json().catch(() => ({ message: "Unreadable response" }));
   $("resp-out").textContent = `HTTP ${r.status}\n` + JSON.stringify(data, null, 2);
@@ -191,7 +193,7 @@ async function callApi(path, body) {
 }
 
 $("issue").onclick = async () => {
-  const res = await callApi("/v1/demo/issue", { mode: $("mode").value });
+  const res = await callApi("/v1/demo/issue", { mode: $("mode").value }, { "x-demo-token": DEMO_TOKEN });
   if (!res.ok) return;
   demo = res.data;
   $("workspace").hidden = false;
@@ -200,7 +202,7 @@ $("issue").onclick = async () => {
   $("key-meta").innerHTML = "";
   for (const text of [
     `mode: ${demo.mode}`, `plan: ${demo.plan}`, `seats: ${demo.max_machines}`,
-    `features: ${demo.features.join(", ")}`, "expires in 24h",
+    `features: ${demo.features.join(", ")}`, "expires in 15m",
   ]) {
     const s = document.createElement("span");
     s.className = "badge"; s.textContent = text;

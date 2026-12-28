@@ -510,7 +510,7 @@ test("security hardening: headers, SSRF protection, payload cap, alg confusion, 
   }
 });
 
-test("demo mode is 404 by default and works end-to-end when DEMO_MODE=1", async () => {
+test("demo mode is 404 by default, protected against abuse, and works end-to-end when DEMO_MODE=1", async () => {
   assert.equal((await s.send("/demo")).status, 404);
   assert.equal((await s.send("/v1/demo/issue", "POST", { mode: "node_locked" })).status, 404);
 
@@ -518,13 +518,23 @@ test("demo mode is 404 by default and works end-to-end when DEMO_MODE=1", async 
   try {
     const home = await demoSrv.send("/");
     assert.match(home.text, /Try Live Demo/);
-    assert.equal((await demoSrv.send("/demo")).status, 200);
+    const demoPageRes = await demoSrv.send("/demo");
+    assert.equal(demoPageRes.status, 200);
+    const pageToken = demoPageRes.text.match(/const DEMO_TOKEN = "([^"]+)"/)?.[1];
+    assert.ok(pageToken);
 
-    const issued = await demoSrv.send("/v1/demo/issue", "POST", { mode: "offline" });
+    // Direct API calls without page token or from foreign Origin are blocked
+    assert.equal((await demoSrv.send("/v1/demo/issue", "POST", { mode: "offline" })).status, 403);
+    assert.equal((await demoSrv.send("/v1/demo/issue", "POST", { mode: "offline" }, { "x-demo-token": pageToken, origin: "https://evil.example" })).status, 403);
+    assert.equal((await demoSrv.send("/v1/checkout", "POST", { price_id: "price_1" })).status, 403);
+
+    const issued = await demoSrv.send("/v1/demo/issue", "POST", { mode: "offline" }, { "x-demo-token": pageToken });
     assert.equal(issued.status, 201);
     assert.equal(issued.json.product, "demo-app");
+    assert.equal(issued.json.demo, true);
     assert.ok(issued.json.offline_file);
-    assert.ok(await verify(issued.json.offline_file, { publicKey: demoSrv.publicKey, product: "demo-app", machineId: "any-box", feature: "ai" }));
+    const claims = await verify(issued.json.offline_file, { publicKey: demoSrv.publicKey, product: "demo-app", machineId: "any-box", feature: "ai" });
+    assert.ok(claims && claims.demo === true);
 
     const rel = await checkRelease(demoSrv.url, { key: issued.json.key, product: "demo-app", currentVersion: "1.0.0" });
     assert.equal(rel.eligible_latest.version, "2.1.0-pro");
