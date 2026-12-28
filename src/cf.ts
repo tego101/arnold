@@ -174,3 +174,45 @@ export async function handleScheduled(env: Env) {
     );
   }
 }
+
+/**
+ * Verifies an optional Cloudflare Access / Zero Trust JWT (`Cf-Access-Jwt-Assertion`)
+ * when CF_ACCESS_TEAM and CF_ACCESS_AUD are configured (free up to 50 users).
+ */
+export async function verifyCfAccessJwt(env: Env, req: Request): Promise<boolean> {
+  const team = env.CF_ACCESS_TEAM?.trim();
+  const aud = env.CF_ACCESS_AUD?.trim();
+  if (!team || !aud) return false;
+  const jwt = req.headers.get("cf-access-jwt-assertion")?.trim();
+  if (!jwt) return false;
+
+  try {
+    const parts = jwt.split(".");
+    if (parts.length !== 3) return false;
+    const decode = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    const header = JSON.parse(new TextDecoder().decode(decode(parts[0]))) as { kid?: string; alg?: string };
+    const claims = JSON.parse(new TextDecoder().decode(decode(parts[1]))) as { aud?: string[]; exp?: number; iss?: string };
+    if (header.alg !== "RS256" || !header.kid) return false;
+    if (!Array.isArray(claims.aud) || !claims.aud.includes(aud)) return false;
+    if (typeof claims.exp !== "number" || claims.exp <= Math.floor(Date.now() / 1000)) return false;
+    if (claims.iss !== `https://${team}.cloudflareaccess.com`) return false;
+
+    const certRes = await fetch(`https://${team}.cloudflareaccess.com/cdn-cgi/access/certs`, {
+      cf: { cacheTtl: 300, cacheEverything: true },
+    } as RequestInit);
+    if (!certRes.ok) return false;
+    const { keys } = await certRes.json<{ keys?: Array<JsonWebKey & { kid?: string }> }>();
+    const jwk = keys?.find((k) => k.kid === header.kid);
+    if (!jwk) return false;
+
+    const pub = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    return await crypto.subtle.verify(
+      "RSASSA-PKCS1-v1_5",
+      pub,
+      decode(parts[2]),
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+    );
+  } catch {
+    return false;
+  }
+}

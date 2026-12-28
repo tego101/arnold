@@ -34,7 +34,7 @@ function normalizeKeys(publicKey, publicKeys) {
  * - Perpetual fallback via `releaseDate` (unix seconds, Date, or ISO date string)
  * - Optional `feature` check
  */
-export async function verify(token, { publicKey, publicKeys, product, machineId, releaseDate, feature } = {}) {
+export async function verify(token, { publicKey, publicKeys, product, machineId, domain, releaseDate, feature } = {}) {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return null;
@@ -62,19 +62,32 @@ export async function verify(token, { publicKey, publicKeys, product, machineId,
     if (!verified) return null;
 
     const claims = JSON.parse(text(body));
-    if (claims.product !== product) return null;
+    const products = Array.isArray(claims.products) ? claims.products : [claims.product];
+    if (!products.includes("*") && !products.includes(product)) return null;
     if (claims.machine !== "*" && claims.machine !== machineId) return null;
+
+    if (Array.isArray(claims.allowed_domains) && claims.allowed_domains.length) {
+      if (!domain) return null;
+      const host = String(domain).toLowerCase().replace(/^https?:\/\//, "").split(/[/:]/)[0];
+      const domainOk = claims.allowed_domains.some((rule) => {
+        const r = String(rule).toLowerCase().trim();
+        if (r === "*") return true;
+        if (r.startsWith("*.")) return host.endsWith(r.slice(1)) && host.length > r.slice(1).length;
+        return host === r;
+      });
+      if (!domainOk) return null;
+    }
 
     const nowSec = Date.now() / 1000;
     if (typeof claims.exp !== "number" || (typeof claims.iat === "number" && claims.iat > nowSec + 300)) return null;
     const rel = toUnix(releaseDate);
     const inFallbackWindow = Boolean(claims.fallback_until && rel !== null && rel <= claims.fallback_until);
+    const inGraceWindow = Boolean(claims.grace_until && nowSec <= claims.grace_until);
 
     if (claims.fallback_only) {
       if (claims.exp <= nowSec || !inFallbackWindow) return null;
     } else if (claims.exp <= nowSec) {
-      // Offline .lic files with perpetual fallback remain valid for versions released on/before fallback_until.
-      if (!(claims.offline && inFallbackWindow)) return null;
+      if (!(claims.offline && inFallbackWindow) && !inGraceWindow) return null;
     }
 
     if (feature && !hasFeature(claims, feature)) return null;
@@ -93,11 +106,11 @@ export function hasFeature(claims, feature) {
  * action: "activate" | "refresh" | "heartbeat" | "deactivate" | "release" | "trial"
  * Throws an Error with .code on refusal.
  */
-export async function call(server, action, { key, product, machineId, name, email } = {}) {
+export async function call(server, action, { key, product, machineId, domain, name, email } = {}) {
   const res = await fetch(`${server}/v1/${action}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ key, product, machine_id: machineId, name, email }),
+    body: JSON.stringify({ key, product, machine_id: machineId, domain, name, email }),
   });
   const data = await res.json();
   if (!res.ok) throw Object.assign(new Error(data.message), { code: data.error });

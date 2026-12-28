@@ -131,12 +131,14 @@
     <header>
       <img class="logo" src="/logo.png" alt="" width="36" height="36">
       <h1>__BRAND__</h1>
+      <button id="vouchers-btn">Vouchers</button>
       <button id="webhooks-btn">Webhooks</button>
       <button id="releases-btn">Releases</button>
       <button id="audit-btn">Audit</button>
       <button id="ai">AI access</button>
       <button id="logout">Sign out</button>
     </header>
+    <div id="metrics" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;padding-bottom:16px;margin-bottom:16px;border-bottom:1px solid var(--line)" hidden></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Email, product, plan or key" aria-label="Search licenses">
       <select id="mode-filter" aria-label="Filter by mode">
@@ -206,10 +208,19 @@
         <input name="evict_lru" type="checkbox"> Auto-evict oldest machine when full (LRU)
       </label>
     </div>
+    <div class="two">
+      <label>Extra suite products (comma-separated, * = all) <input name="extra_products" placeholder="cli-tool, plugin"></label>
+      <label>Allowed domains (comma-separated) <input name="allowed_domains" placeholder="acme.com, *.acme.com"></label>
+    </div>
+    <div class="two">
+      <label>Grace period (days) <input name="grace_days" type="number" min="0" max="365" step="1" placeholder="0"></label>
+      <label>Max machine swaps / 30d <input name="max_swaps_per_month" type="number" min="1" step="1" placeholder="Unlimited"></label>
+    </div>
     <label>Notes <textarea name="notes" rows="2" maxlength="2000"></textarea></label>
     <p role="alert" id="d-error"></p>
     <div class="row">
       <button class="primary" id="d-save">Save changes</button>
+      <button type="button" id="d-transfer">Transfer</button>
       <button type="button" class="danger" id="d-suspend"></button>
       <button type="button" class="danger" id="d-rotate">Rotate key</button>
       <button type="button" id="d-close">Close</button>
@@ -254,6 +265,31 @@
     <div class="row"><button class="primary">Generate keys</button><button type="button" id="bulk-close">Close</button></div>
   </form>
   <pre id="bulk-out" hidden></pre>
+</dialog>
+
+<dialog id="vch-dialog" aria-labelledby="vch-title">
+  <h2 id="vch-title">Vouchers &amp; promo codes</h2>
+  <p role="alert" id="vch-error"></p>
+  <div id="vch-list" style="margin-top:12px"></div>
+  <form id="vch-form" class="section">
+    <div class="two">
+      <label>Product <input name="product" placeholder="my-app" required></label>
+      <label>Custom code (optional) <input name="code" placeholder="APPSUMO-2026"></label>
+    </div>
+    <div class="two">
+      <label>Plan <input name="plan" placeholder="pro"></label>
+      <label>Max uses <input name="max_uses" type="number" min="1" value="1" required></label>
+    </div>
+    <div class="two">
+      <label>Seats per license <input name="max_machines" type="number" min="1" value="3" required></label>
+      <label>Valid days (blank = perpetual) <input name="valid_days" type="number" min="1" placeholder="Never"></label>
+    </div>
+    <div class="row"><button class="primary">Create voucher</button><button type="button" id="vch-close">Close</button></div>
+  </form>
+  <div id="vch-new" hidden>
+    <p>Share this voucher code (redeemable at <code>/redeem</code>):</p>
+    <code id="vch-code"></code>
+  </div>
 </dialog>
 
 <dialog id="wh-dialog" aria-labelledby="wh-title">
@@ -345,8 +381,26 @@ async function api(path, method = "GET", body, base = "licenses") {
 
 function signOut() {
   keep("");
-  for (const id of ["dialog", "ai-dialog", "bulk-dialog", "wh-dialog", "rel-dialog", "audit-dialog"]) $(id).close();
+  for (const id of ["dialog", "ai-dialog", "bulk-dialog", "wh-dialog", "rel-dialog", "audit-dialog", "vch-dialog"]) $(id).close();
   $("app").hidden = true; $("login").hidden = false; $("rows").replaceChildren(); $("token").focus();
+}
+
+async function loadMetrics() {
+  try {
+    const m = await api("", "GET", undefined, "metrics");
+    const items = [
+      ["Active licenses", `${m.active_licenses ?? 0} / ${m.total_licenses ?? 0}`],
+      ["Active seats", String(m.active_seats ?? 0)],
+      ["24h activations", String(m.activations_24h ?? 0)],
+      ["Expiring (7d)", String(m.expiring_7d ?? 0)],
+      ["Anomalies (7d)", String(m.anomalies_7d ?? 0)],
+    ];
+    $("metrics").replaceChildren(...items.map(([k, v]) => el("div", {},
+      el("div", { className: "dim mono", style: "font-size:10px;text-transform:uppercase;letter-spacing:0.08em", textContent: k }),
+      el("div", { style: "font-size:18px;font-weight:700;font-variant-numeric:tabular-nums", textContent: v }),
+    )));
+    $("metrics").hidden = false;
+  } catch {}
 }
 
 function status(l) {
@@ -366,7 +420,7 @@ async function list(more = false) {
     const data = await api("?" + new URLSearchParams(params));
     if (run !== listing) return;
     $("login").hidden = true; $("app").hidden = false; $("error").textContent = "";
-    if (!more) countAi();
+    if (!more) { countAi(); loadMetrics(); }
     if (!more) $("rows").replaceChildren();
     for (const l of data.licenses) {
       const [text, off] = status(l);
@@ -407,8 +461,13 @@ function fill(l) {
   F.stale_days.value = l?.stale_days ?? "";
   F.fallback.value = l?.fallback_until ? new Date(l.fallback_until * 1000).toISOString().slice(0, 10) : "";
   F.evict_lru.checked = Boolean(l?.evict_lru);
+  F.extra_products.value = (l?.extra_products ?? []).join(", ");
+  F.allowed_domains.value = (l?.allowed_domains ?? []).join(", ");
+  F.grace_days.value = l?.grace_days ?? 0;
+  F.max_swaps_per_month.value = l?.max_swaps_per_month ?? "";
   F.notes.value = l?.notes ?? "";
   $("d-save").textContent = isNew ? "Create license" : "Save changes";
+  $("d-transfer").hidden = isNew;
   $("d-suspend").hidden = isNew; $("d-suspend").textContent = l?.suspended ? "Lift suspension" : "Suspend";
   $("d-rotate").hidden = isNew;
   $("d-offline").hidden = isNew;
@@ -464,6 +523,10 @@ form.onsubmit = (e) => {
     lease_seconds: F.lease_seconds.value ? F.lease_seconds.valueAsNumber : null,
     stale_days: F.stale_days.value ? F.stale_days.valueAsNumber : null,
     evict_lru: F.evict_lru.checked,
+    extra_products: F.extra_products.value.split(",").map((s) => s.trim()).filter(Boolean),
+    allowed_domains: F.allowed_domains.value.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
+    grace_days: F.grace_days.value ? F.grace_days.valueAsNumber : 0,
+    max_swaps_per_month: F.max_swaps_per_month.value ? F.max_swaps_per_month.valueAsNumber : null,
     notes: F.notes.value,
     expires_at: F.expires.value ? Date.parse(F.expires.value + "T23:59:59Z") / 1000 : null,
     fallback_until: F.fallback.value ? Date.parse(F.fallback.value + "T23:59:59Z") / 1000 : null,
@@ -471,6 +534,12 @@ form.onsubmit = (e) => {
   act(() => current ? api("/" + current.id, "PATCH", body) : api("", "POST", { ...body, product: F.product.value, email: F.email.value }));
 };
 $("d-suspend").onclick = () => act(() => api("/" + current.id, "PATCH", { suspended: !current.suspended }));
+$("d-transfer").onclick = () => {
+  const to = prompt("Transfer license to new owner email:");
+  if (!to || !to.trim()) return;
+  const rotate = confirm("Also rotate the license key and clear active machines?");
+  act(() => api("/" + current.id + "/transfer", "POST", { email: to.trim(), rotate_key: rotate, clear_activations: rotate }));
+};
 $("d-rotate").onclick = () => {
   if (!confirm("Rotate this license key? The old key will immediately stop working and existing machines will be deactivated.")) return;
   act(() => api("/" + current.id + "/rotate-key", "POST", { clear_activations: true }));
@@ -524,6 +593,35 @@ $("bulk-form").onsubmit = async (e) => {
     $("bulk-out").hidden = false;
     list();
   } catch (err) { $("bulk-error").textContent = err.message; }
+};
+
+// Vouchers
+async function loadVouchers() {
+  const { vouchers } = await api("", "GET", undefined, "vouchers");
+  $("vch-list").replaceChildren(...(vouchers.length ? vouchers.map((v) => el("div", { className: "machine" },
+    el("div", {}, `${v.label} · ${v.product}${v.plan ? " (" + v.plan + ")" : ""}`, el("br"),
+      el("span", { className: "dim", textContent: `${v.uses} / ${v.max_uses} redeemed · ${v.max_machines} seat(s)` })),
+    el("button", { textContent: "Delete", className: "danger", onclick: async () => { await api(`/${v.id}`, "DELETE", undefined, "vouchers"); loadVouchers(); } }),
+  )) : [el("p", { className: "dim", textContent: "No vouchers created yet." })]));
+}
+$("vouchers-btn").onclick = () => { $("vch-new").hidden = true; $("vch-error").textContent = ""; $("vch-dialog").showModal(); loadVouchers().catch((e) => { $("vch-error").textContent = e.message; }); };
+$("vch-close").onclick = () => $("vch-dialog").close();
+$("vch-dialog").onclose = () => { $("vch-code").textContent = ""; $("vch-new").hidden = true; };
+$("vch-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("vch-error").textContent = "";
+  const f = e.target.elements;
+  try {
+    const res = await api("", "POST", {
+      product: f.product.value, code: f.code.value.trim() || undefined, plan: f.plan.value.trim() || null,
+      max_uses: f.max_uses.valueAsNumber, max_machines: f.max_machines.valueAsNumber,
+      valid_days: f.valid_days.value ? f.valid_days.valueAsNumber : null,
+    }, "vouchers");
+    e.target.reset();
+    $("vch-code").textContent = res.code;
+    $("vch-new").hidden = false;
+    loadVouchers();
+  } catch (err) { $("vch-error").textContent = err.message; }
 };
 
 // Webhooks

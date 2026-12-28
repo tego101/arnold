@@ -37,6 +37,10 @@ Bind an Analytics Engine dataset as `ANALYTICS` to record non-blocking metrics f
 
 Set `TURNSTILE_SECRET_KEY` in `.prod.vars` to require Turnstile human verification on `/v1/portal/license`.
 
-### 5. Public Demo Mode (`DEMO_MODE=1`)
+### 5. Cloudflare Access / Zero Trust SSO (`CF_ACCESS_TEAM` + `CF_ACCESS_AUD`)
+
+Free for up to 50 users. Put a Cloudflare Access application in front of `/<ADMIN_PATH>/admin*`, then set `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` in `deploy.json` vars. Arnold verifies the `Cf-Access-Jwt-Assertion` RS256 JWT automatically so you can sign in with GitHub, Google, or a hardware key without pasting `ADMIN_TOKEN`.
+
+### 6. Public Demo Mode (`DEMO_MODE=1`)
 
 Set `"DEMO_MODE": "1"` in `deploy.json` vars to enable the interactive `/demo` sandbox (like [arnold.tego.dev/demo](https://arnold.tego.dev/demo)). Demo keys expire in 15 minutes, JWTs are capped at 5 minutes with `"demo": true`, minting requires a page-bound HMAC token + same-origin check, and caps are enforced at 5 keys/IP/hour and 50 active demo licenses globally.

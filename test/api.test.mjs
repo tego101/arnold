@@ -656,3 +656,83 @@ test("native updater feeds (Tauri, Electron, Sparkle) and license-gated download
   assert.equal(dl.status, 200);
   assert.equal(dl.json.download_url, "https://dl.example/desk-3.0.0.tar.gz");
 });
+
+test("multi-product suites, domain locking, grace periods, swap caps, and license transfers", async () => {
+  // Multi-product suite + domain locking
+  const suite = await s.admin("", "POST", {
+    product: "suite-core",
+    extra_products: ["suite-cli", "suite-plugin"],
+    allowed_domains: ["acme.com", "*.acme.com"],
+    max_machines: 2,
+  });
+  assert.equal(suite.status, 201);
+  // Missing or wrong domain rejected
+  assert.equal((await s.send("/v1/activate", "POST", { key: suite.json.key, product: "suite-cli", machine_id: "srv1" })).json.error, "domain_not_allowed");
+  assert.equal((await s.send("/v1/activate", "POST", { key: suite.json.key, product: "suite-cli", machine_id: "srv1", domain: "evil.com" })).json.error, "domain_not_allowed");
+  // Valid wildcard domain + secondary suite product succeeds
+  const act = await s.send("/v1/activate", "POST", { key: suite.json.key, product: "suite-cli", machine_id: "srv1", domain: "app.acme.com" });
+  assert.equal(act.status, 200);
+  assert.ok(await verify(act.json.token, { publicKey: s.publicKey, product: "suite-cli", machineId: "srv1", domain: "app.acme.com" }));
+  assert.equal(await verify(act.json.token, { publicKey: s.publicKey, product: "suite-cli", machineId: "srv1", domain: "other.com" }), null);
+
+  // Grace period allows soft renewal after expires_at
+  const expiredYesterday = Math.floor(Date.now() / 1000) - 3600;
+  const graced = await s.admin("", "POST", { product: "grace-app", expires_at: expiredYesterday, grace_days: 5 });
+  const gAct = await post("activate", graced.json.key, "m1", "grace-app");
+  assert.equal(gAct.status, 200);
+  assert.equal(gAct.json.in_grace, true);
+  assert.ok(gAct.json.grace_until > Math.floor(Date.now() / 1000));
+
+  // Anti-seat-cycling monthly swap cap
+  const capped = await s.admin("", "POST", { product: "swap-app", max_machines: 1, max_swaps_per_month: 1 });
+  assert.equal((await post("activate", capped.json.key, "pc1", "swap-app")).status, 200);
+  assert.equal((await post("deactivate", capped.json.key, "pc1", "swap-app")).status, 200);
+  // 1 deactivation logged -> activating a brand-new machine hits swap_limit_reached
+  const blocked = await post("activate", capped.json.key, "pc2", "swap-app");
+  assert.equal(blocked.status, 429);
+  assert.equal(blocked.json.error, "swap_limit_reached");
+
+  // License transfer with key rotation
+  const xfer = await s.admin(`/${suite.json.id}/transfer`, "POST", { email: "newowner@acme.com", rotate_key: true, clear_activations: true });
+  assert.equal(xfer.status, 200);
+  assert.equal(xfer.json.email, "newowner@acme.com");
+  assert.ok(xfer.json.key && xfer.json.key !== suite.json.key);
+  assert.equal((await s.send("/v1/activate", "POST", { key: suite.json.key, product: "suite-core", machine_id: "srv1", domain: "acme.com" })).status, 404);
+  assert.equal((await s.send("/v1/activate", "POST", { key: xfer.json.key, product: "suite-core", machine_id: "srv1", domain: "acme.com" })).status, 200);
+});
+
+test("vouchers (/redeem), health, admin metrics, SVG badge, and CLI offline verify", async () => {
+  assert.equal((await s.send("/redeem")).status, 200);
+  const v = await s.adminApi("vouchers", "", "POST", { product: "promo-app", code: "SUMO-2026", plan: "lifetime", max_uses: 1, max_machines: 2 });
+  assert.equal(v.status, 201);
+  assert.equal(v.json.code, "SUMO-2026");
+
+  const r1 = await s.send("/v1/redeem", "POST", { code: "sumo-2026", email: "winner@example.com" });
+  assert.equal(r1.status, 201);
+  assert.equal(r1.json.plan, "lifetime");
+  const act = await post("activate", r1.json.key, "box-1", "promo-app");
+  assert.equal(act.status, 200);
+  // Second redemption fails because max_uses = 1
+  assert.equal((await s.send("/v1/redeem", "POST", { code: "SUMO-2026", email: "second@example.com" })).status, 404);
+
+  // Health, metrics, and SVG badge
+  const health = await s.send("/v1/health");
+  assert.equal(health.status, 200);
+  assert.equal(health.json.ok, true);
+  assert.equal(typeof health.json.db_ms, "number");
+
+  const metrics = await s.adminApi("metrics");
+  assert.equal(metrics.status, 200);
+  assert.ok(metrics.json.total_licenses >= 1);
+
+  const badge = await s.send("/v1/badge/desk-app");
+  assert.equal(badge.status, 200);
+  assert.match(badge.headers.get("content-type"), /image\/svg\+xml/);
+  assert.match(badge.text, /v3\.0\.0/);
+
+  // CLI offline verify
+  const cliOut = execFileSync(process.execPath, [
+    "bin/arnold.mjs", "verify", act.json.token, "--pub", s.publicKey, "--product", "promo-app", "--machine", "box-1",
+  ], { encoding: "utf8" });
+  assert.equal(JSON.parse(cliOut).product, "promo-app");
+});

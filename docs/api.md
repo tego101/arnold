@@ -23,6 +23,9 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `GET /v1/public-key` | | Active Ed25519 public key (JWK with `kid`) plus `keys` array (edge-cached) |
 | `GET /.well-known/jwks.json` | | Standard JWKS (`{ keys: [...] }`) for Ed25519 key rotation (edge-cached) |
 | `GET /v1/openapi.json` | | OpenAPI 3.1 specification (edge-cached) |
+| `GET /v1/health` | | Health check and D1 latency (`{ ok, db_ms, version }`) |
+| `GET /v1/badge/:product` | | Dynamic flat SVG latest-release badge for READMEs |
+| `GET /redeem` & `POST /v1/redeem` | `code`, `email` | Redeem a voucher/promo code for a real license key |
 | `GET /` & `GET /portal` | | Landing page & self-service customer portal UI |
 | `POST /v1/portal/license` | `key`, optional `turnstile_token` | License status, features, active machines (with geo), team sub-keys, billing flag |
 | `POST /v1/portal/deactivate` | `key`, `machine_id` | `ok` |
@@ -61,6 +64,9 @@ Send `Authorization: Bearer <ADMIN_TOKEN>`. Paths start with `/<ADMIN_PATH>`.
 | `GET /admin/api/audit?license_id=&before=` | Global or per-license audit log |
 | `GET/POST/PATCH/DELETE /admin/api/webhooks` | Manage HMAC-SHA256 outbound webhooks (+ `POST /:id/test`) |
 | `GET/POST/DELETE /admin/api/releases` | Manage product releases (`platform`, `signature`, `sha256`, `required_plan`, `download_url`) |
+| `GET /admin/api/metrics` | Single-query overview metrics (`active_licenses`, `active_seats`, `activations_24h`, `expiring_7d`, `anomalies_7d`) |
+| `POST /admin/api/licenses/:id/transfer` | Transfer license to a new email (`email`, optional `rotate_key`, `clear_activations`) |
+| `GET/POST/DELETE /admin/api/vouchers` | Manage promo / bundle redemption codes |
 | `PUT /admin/api/releases/:id/artifact?filename=` | Upload a release binary to Cloudflare R2 (`RELEASES_BUCKET`) for license-gated downloads |
 
 ## Outbound webhooks

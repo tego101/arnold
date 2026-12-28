@@ -2,6 +2,9 @@
   "name": "arnold",
   "version": "1.0.0",
   "description": "A software licensing server for Cloudflare Workers and D1",
+  "bin": {
+    "arnold": "bin/arnold.mjs"
+  },
   "scripts": {
     "admin": "node scripts/cloudflare.mjs admin",
     "keygen": "node scripts/keygen.mjs",
