@@ -797,13 +797,13 @@ app.get("/success", async (c) => {
     <meta name="viewport" content="width=device-width"><title>Your license - Arnold</title>
     <link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <style nonce="${nonce}">:root{color-scheme:light dark;--bg:light-dark(#f4f3ef,#0e100f);--surface:light-dark(#fff,#141715);
-    --line:light-dark(#d2d0c8,#282c29);--ink:light-dark(#111210,#ecebe6);--dim:light-dark(#5b5d58,#8c9088);
-    --accent:light-dark(#0a5c40,#4fd1a1)}*{box-sizing:border-box;border-radius:0!important}
+    --line:light-dark(#e3e1da,#222624);--ink:light-dark(#111210,#ecebe6);--dim:light-dark(#5b5d58,#8c9088);
+    --accent:light-dark(#0a5c40,#4fd1a1)}*{box-sizing:border-box}
     body{font:15px/1.5 "Helvetica Neue",ui-sans-serif,system-ui,sans-serif;background:var(--bg);color:var(--ink);
-    max-width:34rem;margin:14vh auto;padding:24px 20px;border-top:2px solid var(--ink)}
+    max-width:34rem;margin:14vh auto;padding:24px 20px;border-top:1px solid var(--line)}
     h1{font-size:20px;margin:16px 0 12px;letter-spacing:-0.01em}
-    code{display:block;padding:12px 14px;background:var(--surface);border:1px solid var(--line);
-    border-left:3px solid var(--accent);font:16px ui-monospace,"SF Mono",Menlo,monospace;user-select:all;overflow-wrap:anywhere}
+    code{display:block;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:10px;
+    font:16px ui-monospace,"SF Mono",Menlo,monospace;user-select:all;overflow-wrap:anywhere}
     a{color:var(--accent);font-weight:600;text-underline-offset:3px}
     .logo{display:block}@media (prefers-color-scheme:dark){.logo{filter:drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2)}}</style>
     <img class="logo" src="/logo.png" alt="Arnold" width="64" height="64">
