@@ -93,7 +93,13 @@
   <section id="details" hidden>
     <div class="row" style="margin-bottom:10px">
       <h2 id="p-title" style="margin:0 auto 0 0"></h2>
+      <a id="deep-link" class="badge" style="text-decoration:none;color:var(--accent);border-color:var(--accent)" hidden>Open in App →</a>
+      <button id="proof-btn" type="button">Compliance proof</button>
       <button id="billing-btn" class="primary" hidden>Manage billing</button>
+    </div>
+    <div id="proof-box" hidden style="margin-bottom:14px">
+      <p class="dim" style="margin:0 0 6px">Signed B2B compliance certificate (safe to share with auditors — contains no secret key):</p>
+      <code id="proof-out" style="display:block;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:10px;font:12px var(--mono);word-break:break-all;user-select:all"></code>
     </div>
     <div id="p-badges"></div>
     <div class="meta" id="p-meta"></div>
@@ -179,6 +185,9 @@ function render(d) {
   $("portal-error").textContent = "";
   $("p-title").textContent = d.product + (d.plan ? ` — ${d.plan}` : "");
   $("billing-btn").hidden = !d.has_billing_portal;
+  $("deep-link").hidden = !d.deep_link;
+  if (d.deep_link) $("deep-link").href = d.deep_link;
+  $("proof-box").hidden = true;
 
   const statusText = d.status === "active" ? "Active" : d.status === "fallback" ? "Perpetual fallback" :
     d.status === "suspended" ? "Suspended" : d.status === "expired" ? "Expired" : "Canceled / Refunded";
@@ -283,6 +292,15 @@ $("key-form").onsubmit = async (e) => {
   $("lookup-error").textContent = "";
   try { await load($("key-input").value.trim()); $("key-input").value = ""; }
   catch (err) { $("lookup-error").textContent = err.message; }
+};
+
+$("proof-btn").onclick = async () => {
+  $("portal-error").textContent = "";
+  try {
+    const res = await post("proof", { key: licenseKey });
+    $("proof-out").textContent = res.proof;
+    $("proof-box").hidden = false;
+  } catch (err) { $("portal-error").textContent = err.message; }
 };
 
 $("billing-btn").onclick = async () => {

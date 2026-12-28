@@ -26,6 +26,10 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `GET /v1/health` | | Health check and D1 latency (`{ ok, db_ms, version }`) |
 | `GET /v1/badge/:product` | | Dynamic flat SVG latest-release badge for READMEs |
 | `GET /redeem` & `POST /v1/redeem` | `code`, `email` | Redeem a voucher/promo code for a real license key |
+| `GET /device` & `POST /v1/device/start` | `product`, `machine_id`, optional `name` | RFC 8628-style device-flow activation (`device_code`, `user_code`, `verification_url`) |
+| `POST /v1/device/approve` / `/v1/device/poll` | `user_code` + `key` / `device_code` | Approve device in browser; app polls to claim its signed JWT |
+| `GET /v1/revocations` | | Edge-cached anonymous 16-hex SHA-256 hashes of revoked license IDs (zero-phone-home) |
+| `POST /v1/portal/proof` & `POST /v1/verify-proof` | `key` / `proof` | Issue and verify signed B2B compliance certificates without exposing secret keys |
 | `GET /` & `GET /portal` | | Home page ([your choice](branding.md)) & self-service customer portal UI |
 | `POST /v1/portal/license` | `key`, optional `turnstile_token` | License status, features, active machines (with geo), team sub-keys, billing flag |
 | `POST /v1/portal/deactivate` | `key`, `machine_id` | `ok` |
@@ -45,6 +49,7 @@ Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `su
 | `POST /webhook/paddle` | Paddle | `Paddle-Signature` HMAC-SHA256 (`PADDLE_WEBHOOK_SECRET`) |
 | `POST /webhook/lemonsqueezy` | Lemon Squeezy | `X-Signature` HMAC-SHA256 (`LEMONSQUEEZY_WEBHOOK_SECRET`) |
 | `POST /webhook/gumroad` | Gumroad | `seller_id` (`GUMROAD_SELLER_ID`) + optional `GUMROAD_WEBHOOK_TOKEN` |
+| `POST /webhook/github-sponsors` | GitHub Sponsors | `X-Hub-Signature-256` (`GITHUB_SPONSORS_WEBHOOK_SECRET`) |
 
 ## Admin API
 

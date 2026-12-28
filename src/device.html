@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Authorize Device — __BRAND__</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<style nonce="__NONCE__">
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f4f3ef, #0e100f);
+    --surface: light-dark(#ffffff, #141715);
+    --hover: light-dark(#eae8e1, #1b1f1c);
+    --line: light-dark(#e3e1da, #222624);
+    --ink: light-dark(#111210, #ecebe6);
+    --dim: light-dark(#5b5d58, #8c9088);
+    --accent: light-dark(#0a5c40, #4fd1a1);
+    --on-accent: light-dark(#ffffff, #071912);
+    --bad: light-dark(#b3261e, #ff7b72);
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: "Helvetica Neue", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); -webkit-font-smoothing: antialiased; }
+  main { max-width: 540px; margin: 0 auto; padding: 36px 24px 72px; }
+  header { display: flex; align-items: center; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--line); margin-bottom: 32px; }
+  header h1 { font: 700 15px/1 var(--sans); letter-spacing: 0.14em; text-transform: uppercase; margin: 0 auto 0 0; }
+  h2 { font-size: 20px; margin: 0 0 8px; letter-spacing: -0.01em; }
+  form { display: grid; gap: 14px; margin-top: 20px; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  label { display: grid; gap: 6px; font: 600 11px/1.2 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--dim); }
+  label > * { font: 400 15px/1.4 var(--mono); letter-spacing: 0.04em; text-transform: none; color: var(--ink); width: 100%; }
+  input, button { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 9px 13px; appearance: none; }
+  input:focus { outline: none; border-color: var(--dim); }
+  button { cursor: pointer; font-weight: 500; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease; }
+  button.primary { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.danger { color: var(--bad); background: transparent; }
+  button.danger:hover { background: var(--bad); border-color: var(--bad); color: #fff; }
+  .dim { color: var(--dim); }
+  [role=alert] { color: var(--bad); margin: 10px 0 0; min-height: 1.4em; font-size: 13px; }
+  .logo { display: block; }
+  @media (prefers-color-scheme: dark) { .logo { filter: drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2); } }
+</style>
+<main>
+  <header>
+    <img class="logo" src="/logo.png" alt="" width="34" height="34">
+    <h1>Authorize Device</h1>
+  </header>
+
+  <section id="form-sec">
+    <h2>Connect a device</h2>
+    <p class="dim" style="margin:0">Enter the short code shown in your app or CLI along with your license key.</p>
+    <form id="f">
+      <label>Device code <input id="code" placeholder="ARN-4829" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+      <label>License key <input id="key" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" maxlength="42" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+      <div class="row">
+        <button class="primary" type="submit">Approve device</button>
+        <button class="danger" type="button" id="deny">Deny</button>
+      </div>
+    </form>
+    <p role="alert" id="err"></p>
+  </section>
+
+  <section id="done-sec" hidden>
+    <h2 id="done-title">Device authorized</h2>
+    <p class="dim" id="done-msg">You can close this tab and return to your app — it will activate automatically.</p>
+  </section>
+</main>
+<script type="module" nonce="__NONCE__">
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+if (params.get("code")) $("code").value = params.get("code").toUpperCase();
+
+function formatKey(raw) {
+  const upper = raw.toUpperCase();
+  const dashIdx = upper.indexOf("-");
+  if (dashIdx >= 2 && dashIdx <= 12 && dashIdx !== 5) {
+    const prefix = upper.slice(0, dashIdx).replace(/[^0-9A-Z]/g, "");
+    const rest = upper.slice(dashIdx + 1).replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-Z]/g, "").slice(0, 25);
+    return rest ? `${prefix}-${rest.replace(/(.{5})(?=.)/g, "$1-")}` : `${prefix}-`;
+  }
+  const clean = upper.replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-Z]/g, "").slice(0, 25);
+  return clean.replace(/(.{5})(?=.)/g, "$1-");
+}
+$("key").oninput = () => {
+  const f = formatKey($("key").value);
+  if ($("key").value !== f) $("key").value = f;
+};
+$("code").oninput = () => {
+  const c = $("code").value.toUpperCase().replace(/[^0-9A-Z-]/g, "");
+  if ($("code").value !== c) $("code").value = c;
+};
+
+async function submit(approve) {
+  $("err").textContent = "";
+  try {
+    const r = await fetch("/v1/device/approve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ user_code: $("code").value.trim(), key: $("key").value.trim(), approve }),
+    });
+    const d = await r.json().catch(() => ({ message: "Unexpected response" }));
+    if (!r.ok) throw new Error(d.message || "Request failed");
+    $("form-sec").hidden = true;
+    $("done-sec").hidden = false;
+    if (!approve) {
+      $("done-title").textContent = "Request denied";
+      $("done-msg").textContent = "The device authorization request was rejected.";
+    }
+  } catch (err) {
+    $("err").textContent = err.message;
+  }
+}
+
+$("f").onsubmit = (e) => { e.preventDefault(); submit(true); };
+$("deny").onclick = () => submit(false);
+</script>
+</html>

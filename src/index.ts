@@ -6,8 +6,9 @@ import adminPage from "./admin.html";
 import { aiAdmin, mcp } from "./ai";
 import { brandOf, brandPage } from "./brand";
 import { checkGeoAnomaly, edgeCachedJson, enforceRateLimit, geoFromRequest, handleScheduled, trackMetric, verifyCfAccessJwt, verifyTurnstile } from "./cf";
-import { b64url, deriveKey, hashKey, normalizePrefix, publicJwks, secretEquals, signJwt } from "./crypto";
+import { b64url, deriveKey, hashKey, normalizePrefix, publicJwks, secretEquals, sha256, signJwt } from "./crypto";
 import { checkRateLimit, hmacHex, isSafeExternalUrl, recordEvent, sendWebhook } from "./events";
+import devicePage from "./device.html";
 import homePage from "./home.html";
 import demoPage from "./demo.html";
 import { openApiSpec } from "./openapi";
@@ -30,6 +31,9 @@ export interface Env {
   LEMONSQUEEZY_WEBHOOK_SECRET?: string;
   GUMROAD_SELLER_ID?: string;
   GUMROAD_WEBHOOK_TOKEN?: string;
+  GITHUB_SPONSORS_WEBHOOK_SECRET?: string;
+  GITHUB_SPONSORS_PRODUCT?: string;
+  APP_SCHEMES?: string; // Optional JSON map: { "my-app": "myapp://activate?key={KEY}" }
   TURNSTILE_SECRET_KEY?: string;
   CF_ACCESS_TEAM?: string; // Optional Cloudflare Access team name for Zero Trust SSO
   CF_ACCESS_AUD?: string; // Optional Cloudflare Access application AUD tag
@@ -62,6 +66,7 @@ type License = {
   fallback_until: number | null; key_version: number; trial_machine: string | null;
   key_prefix: string | null; parent_id: number | null; provider: string;
   extra_products: string; allowed_domains: string; grace_days: number; max_swaps_per_month: number | null;
+  active_days_total: number | null; active_days_used: number; last_active_day: string | null; burst_seats: number;
 };
 type Release = {
   id: number; product: string; version: string; released_at: number;
@@ -75,8 +80,20 @@ const DEFAULT_RATE_LIMIT = 120;
 
 const app = new Hono<{ Bindings: Env }>();
 const now = () => Math.floor(Date.now() / 1000);
-const fail = (c: C, status: 400 | 401 | 403 | 404 | 409 | 413 | 429, error: string, message: string) =>
+const fail = (c: C, status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 429, error: string, message: string) =>
   c.json({ error, message }, status);
+
+function deepLinkFor(env: Env, product: string, key: string): string | null {
+  if (!env.APP_SCHEMES?.trim()) return null;
+  try {
+    const map = JSON.parse(env.APP_SCHEMES) as Record<string, string>;
+    const tpl = map?.[product];
+    if (typeof tpl === "string" && /^[a-z][a-z0-9+.-]*:\/\//i.test(tpl) && !/^javascript:/i.test(tpl)) {
+      return tpl.replaceAll("{KEY}", encodeURIComponent(key));
+    }
+  } catch { /* ignore */ }
+  return null;
+}
 
 const MAX_JSON_BYTES = 65_536;
 const MAX_WEBHOOK_BYTES = 262_144;
@@ -338,11 +355,158 @@ app.post("/v1/demo/issue", async (c) => {
 app.get("/v1/openapi.json", (c) =>
   edgeCachedJson(c.req.raw, 300, async () => openApiSpec(new URL(c.req.url).origin, brandOf(c.env).name), execCtx(c)));
 
-// Uptime & D1 latency health check
+  // Uptime & D1 latency health check
 app.get("/v1/health", async (c) => {
   const start = Date.now();
   await c.env.DB.prepare("SELECT 1").first();
   return c.json({ ok: true, db_ms: Date.now() - start, version: "2.0.0" });
+});
+
+// Zero-phone-home anonymous revocation feed (16-hex SHA-256 hashes of revoked license IDs)
+app.get("/v1/revocations", async (c) => {
+  c.header("Cache-Control", "public, max-age=60");
+  const { results } = await c.env.DB.prepare(
+    "SELECT id FROM licenses WHERE (suspended = 1 OR paid = 0) AND source_id NOT LIKE 'demo:%' ORDER BY id DESC LIMIT 10000",
+  ).all<{ id: number }>();
+  const revoked = await Promise.all(results.map(async (r) => (await sha256(`revoke:${r.id}`)).slice(0, 16)));
+  return c.json({ updated_at: now(), algorithm: "sha256-16hex", count: revoked.length, revoked });
+});
+
+// Verify a signed B2B compliance proof online (can also be verified offline with /v1/public-key)
+app.post("/v1/verify-proof", async (c) => {
+  const proof = str((await readBody(c)).proof, 4096);
+  if (!proof) return fail(c, 400, "bad_request", "proof is required");
+  try {
+    const parts = proof.split(".");
+    if (parts.length !== 3) return fail(c, 400, "invalid_proof", "Malformed proof token");
+    const decode = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (ch) => ch.charCodeAt(0));
+    const head = JSON.parse(new TextDecoder().decode(decode(parts[0]))) as { alg?: string };
+    if (head.alg !== "EdDSA") return fail(c, 400, "invalid_proof", "Unsupported algorithm");
+    const { keys } = await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS);
+    const msg = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+    const sig = decode(parts[2]);
+    let ok = false;
+    for (const k of keys) {
+      const pub = await crypto.subtle.importKey("jwk", { kty: "OKP", crv: "Ed25519", x: k.x }, { name: "Ed25519" }, false, ["verify"]);
+      if (await crypto.subtle.verify("Ed25519", pub, sig, msg)) { ok = true; break; }
+    }
+    if (!ok) return fail(c, 400, "invalid_proof", "Signature verification failed");
+    const claims = JSON.parse(new TextDecoder().decode(decode(parts[1]))) as Record<string, unknown>;
+    if (claims.type !== "compliance_proof" || typeof claims.exp !== "number" || claims.exp <= now()) {
+      return fail(c, 400, "invalid_proof", "Proof is expired or not a compliance certificate");
+    }
+    return c.json({ valid: true, proof: claims });
+  } catch {
+    return fail(c, 400, "invalid_proof", "Could not verify compliance proof");
+  }
+});
+
+// RFC 8628-style Device-Flow Activation (zero key typing for CLIs, TUIs, SSH, and desktop apps)
+app.get("/device", (c) => {
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  c.header("Referrer-Policy", "no-referrer");
+  c.header("Content-Security-Policy",
+    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
+  return c.html(brandPage(devicePage, c.env, nonce));
+});
+
+app.post("/v1/device/start", async (c) => {
+  const body = await readBody(c);
+  const product = str(body.product);
+  const machine = str(body.machine_id);
+  const name = str(body.name);
+  if (!product || !machine) return fail(c, 400, "bad_request", "product and machine_id are required");
+
+  const deviceCode = b64url(crypto.getRandomValues(new Uint8Array(24)));
+  const rawUser = b64url(crypto.getRandomValues(new Uint8Array(6))).toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 7).padEnd(7, "7");
+  const userCode = `${rawUser.slice(0, 3)}-${rawUser.slice(3, 7)}`;
+  const expiresAt = now() + 600;
+
+  await c.env.DB.prepare(
+    "INSERT INTO device_codes (device_code_hash, user_code, product, machine_id, name, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).bind(await sha256(deviceCode), userCode, product, machine, name, expiresAt).run();
+
+  const origin = new URL(c.req.url).origin;
+  return c.json({
+    device_code: deviceCode,
+    user_code: userCode,
+    verification_url: `${origin}/device?code=${encodeURIComponent(userCode)}`,
+    expires_in: 600,
+    interval: 3,
+  }, 201);
+});
+
+app.post("/v1/device/approve", async (c) => {
+  const body = await readBody(c);
+  const userCode = str(body.user_code, 20)?.toUpperCase();
+  const key = str(body.key);
+  const approve = body.approve !== false;
+  if (!userCode) return fail(c, 400, "bad_request", "user_code is required");
+
+  const dc = await c.env.DB.prepare(
+    "SELECT * FROM device_codes WHERE user_code = ? AND status = 'pending' AND expires_at > unixepoch()",
+  ).bind(userCode).first<{ id: number; product: string; machine_id: string; name: string | null }>();
+  if (!dc) return fail(c, 404, "invalid_code", "Device code not found or expired");
+
+  if (!approve) {
+    await c.env.DB.prepare("UPDATE device_codes SET status = 'denied' WHERE id = ?").bind(dc.id).run();
+    return c.json({ ok: true, status: "denied" });
+  }
+  if (!key) return fail(c, 400, "bad_request", "key is required to approve a device");
+
+  const license = await c.env.DB.prepare(
+    `SELECT l.*,
+            CASE WHEN l.suspended = 1 OR COALESCE(p.suspended, 0) = 1 THEN 1 ELSE 0 END AS suspended,
+            CASE WHEN l.paid = 1 AND COALESCE(p.paid, 1) = 1 THEN 1 ELSE 0 END AS paid,
+            COALESCE(l.expires_at, p.expires_at) AS expires_at,
+            COALESCE(l.fallback_until, p.fallback_until) AS fallback_until,
+            COALESCE(l.plan, p.plan) AS plan,
+            CASE WHEN l.features = '[]' AND p.features IS NOT NULL THEN p.features ELSE l.features END AS features
+     FROM licenses l LEFT JOIN licenses p ON p.id = l.parent_id
+     WHERE l.key_hash = ?`,
+  ).bind(await hashKey(key)).first<License>();
+  if (!license || !productMatches(license, dc.product)) {
+    return fail(c, 404, "invalid_key", "This license key is not valid for that product");
+  }
+  const state = accessState(c, license);
+  if ("error" in state) return state.error;
+
+  await cleanupActivations(c.env.DB, license);
+  const leaseExpiresAt = license.mode === "floating" ? now() + (license.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null;
+  const geo = geoFromRequest(c.req.raw);
+  const seat = await c.env.DB.prepare(
+    `INSERT INTO activations (license_id, machine_id, name, expires_at, country, city, asn)
+     SELECT l.id, ?2, ?3, ?4, ?5, ?6, ?7 FROM licenses l
+     WHERE l.id = ?1
+       AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id AND is_burst = 0) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
+         OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
+     ON CONFLICT (license_id, machine_id) DO UPDATE SET last_seen = unixepoch(), expires_at = excluded.expires_at
+     RETURNING license_id`,
+  ).bind(license.id, dc.machine_id, dc.name, leaseExpiresAt, geo.country, geo.city, geo.asn).first();
+  if (!seat) return fail(c, 409, "limit_reached", `This license is already active on ${license.max_machines} machine(s)`);
+
+  const issued = await issueToken(c, license, dc.machine_id, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, productOverride: dc.product });
+  await c.env.DB.prepare("UPDATE device_codes SET status = 'approved', license_id = ?, token = ? WHERE id = ?")
+    .bind(license.id, issued.token, dc.id).run();
+  await recordEvent(c.env, {
+    licenseId: license.id, actor: "customer", event: "license.device_approved",
+    details: { machine_id: dc.machine_id, user_code: userCode },
+  }, execCtx(c));
+  return c.json({ ok: true, status: "approved" });
+});
+
+app.post("/v1/device/poll", async (c) => {
+  const deviceCode = str((await readBody(c)).device_code, 200);
+  if (!deviceCode) return fail(c, 400, "bad_request", "device_code is required");
+  const dc = await c.env.DB.prepare("SELECT * FROM device_codes WHERE device_code_hash = ?")
+    .bind(await sha256(deviceCode)).first<{ id: number; status: string; token: string | null; expires_at: number; product: string; machine_id: string }>();
+  if (!dc || dc.expires_at <= now()) return fail(c, 410, "expired_code", "Device authorization code has expired");
+  if (dc.status === "pending") return c.json({ status: "pending" }, 202);
+  if (dc.status === "denied") return fail(c, 403, "access_denied", "Device authorization was denied");
+  if (dc.status === "claimed" || !dc.token) return fail(c, 410, "expired_code", "Device authorization already claimed");
+
+  await c.env.DB.prepare("UPDATE device_codes SET status = 'claimed', token = NULL WHERE id = ?").bind(dc.id).run();
+  return c.json({ status: "approved", token: dc.token, product: dc.product, machine_id: dc.machine_id });
 });
 
 // Edge-cached flat SVG release badge for GitHub READMEs
@@ -501,8 +665,8 @@ async function freeSeat(c: C, licenseId: number, machine: string, actor: "client
     : null;
 }
 
-async function licenseRequest(c: C) {
-  const body = await readBody(c);
+async function licenseRequest(c: C, preReadBody?: Record<string, unknown>) {
+  const body = preReadBody ?? await readBody(c);
   const key = str(body.key);
   const machine = str(body.machine_id);
   const product = str(body.product);
@@ -543,7 +707,7 @@ function accessState(c: C, l: License): { error: Response } | { fallbackOnly: bo
   return { fallbackOnly: false };
 }
 
-async function issueToken(c: C, l: License, machine: string, opts: { fallbackOnly?: boolean; inGrace?: boolean; offline?: boolean; expOverride?: number | null; productOverride?: string } = {}) {
+async function issueToken(c: C, l: License, machine: string, opts: { fallbackOnly?: boolean; inGrace?: boolean; offline?: boolean; burst?: boolean; expOverride?: number | null; productOverride?: string } = {}) {
   const iat = now();
   const isFloating = l.mode === "floating" && !opts.offline;
   const leaseSeconds = isFloating ? (l.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null;
@@ -567,6 +731,16 @@ async function issueToken(c: C, l: License, machine: string, opts: { fallbackOnl
   if (isDemo && !opts.offline) {
     exp = Math.min(exp, iat + DEMO_TOKEN_TTL);
   }
+  if (opts.burst) {
+    exp = Math.min(exp, iat + 300); // 5-minute AI/CI burst lease
+  }
+  // Active-days time-bank: cap token to end of current UTC day so offline use doesn't stretch 1 day into 14.
+  let activeDaysRemaining: number | undefined;
+  if (l.active_days_total && !opts.offline) {
+    const todayEnd = Math.floor(Date.parse(new Date().toISOString().slice(0, 10) + "T23:59:59Z") / 1000);
+    exp = Math.min(exp, todayEnd);
+    activeDaysRemaining = Math.max(0, l.active_days_total - l.active_days_used);
+  }
 
   const features = parseFeaturesJson(l.features);
   const extraProducts = parseFeaturesJson(l.extra_products);
@@ -588,6 +762,8 @@ async function issueToken(c: C, l: License, machine: string, opts: { fallbackOnl
   if (l.fallback_until) claims.fallback_until = l.fallback_until;
   if (opts.fallbackOnly) claims.fallback_only = true;
   if (opts.offline) claims.offline = true;
+  if (opts.burst) claims.burst = true;
+  if (activeDaysRemaining !== undefined) claims.active_days_remaining = activeDaysRemaining;
   if (isDemo) claims.demo = true;
 
   const jwt = await signJwt(c.env.LICENSE_PRIVATE_KEY, claims);
@@ -601,66 +777,132 @@ async function issueToken(c: C, l: License, machine: string, opts: { fallbackOnl
     ...(graceUntil ? { grace_until: graceUntil } : {}),
     ...(opts.inGrace ? { in_grace: true } : {}),
     ...(opts.fallbackOnly ? { fallback_only: true } : {}),
+    ...(opts.burst ? { burst: true } : {}),
+    ...(activeDaysRemaining !== undefined ? { active_days_remaining: activeDaysRemaining } : {}),
     ...(leaseSeconds ? { lease_seconds: leaseSeconds } : {}),
   };
 }
 
+/** Deducts 1 active day per unique UTC date for time-bank licenses. */
+async function consumeActiveDay(c: C, l: License): Promise<{ error: Response } | { license: License }> {
+  if (!l.active_days_total) return { license: l };
+  const today = new Date().toISOString().slice(0, 10);
+  if (l.last_active_day === today) return { license: l };
+  const updated = await c.env.DB.prepare(
+    `UPDATE licenses SET active_days_used = active_days_used + 1, last_active_day = ?1
+     WHERE id = ?2 AND active_days_used < active_days_total AND (last_active_day IS NULL OR last_active_day <> ?1)
+     RETURNING active_days_used, last_active_day`,
+  ).bind(today, l.id).first<{ active_days_used: number; last_active_day: string }>();
+  if (updated) {
+    return { license: { ...l, active_days_used: updated.active_days_used, last_active_day: updated.last_active_day } };
+  }
+  const fresh = await c.env.DB.prepare("SELECT active_days_used, last_active_day FROM licenses WHERE id = ?")
+    .bind(l.id).first<{ active_days_used: number; last_active_day: string | null }>();
+  if (fresh?.last_active_day === today) {
+    return { license: { ...l, active_days_used: fresh.active_days_used, last_active_day: fresh.last_active_day } };
+  }
+  return { error: fail(c, 403, "active_days_exhausted", "All purchased active days have been used") };
+}
+
 app.post("/v1/activate", async (c) => {
-  const r = await licenseRequest(c);
+  const rawBody = await readBody(c);
+  const r = await licenseRequest(c, rawBody);
   if (r.error) return r.error;
   const state = accessState(c, r.license);
   if ("error" in state) return state.error;
 
-  await cleanupActivations(c.env.DB, r.license);
+  const dayCheck = await consumeActiveDay(c, r.license);
+  if ("error" in dayCheck) return dayCheck.error;
+  const lic = dayCheck.license;
+
+  await cleanupActivations(c.env.DB, lic);
+
+  // Smart Seat Handoff: allow the app to swap out a specific existing machine in 1 click.
+  const replaceId = str(rawBody.replace_machine_id);
+  if (replaceId && replaceId !== r.machine) {
+    const del = await c.env.DB.prepare("DELETE FROM activations WHERE license_id = ? AND machine_id = ?")
+      .bind(lic.id, replaceId).run();
+    if (del.meta.changes) {
+      await recordEvent(c.env, {
+        licenseId: lic.id, actor: "client", event: "license.deactivated",
+        details: { machine_id: replaceId, replaced_by: r.machine },
+      }, execCtx(c));
+    }
+  }
 
   // Anti-seat-cycling cap: block activating a brand-new machine if monthly deactivation swaps exceed max_swaps_per_month.
-  if (r.license.max_swaps_per_month) {
+  if (lic.max_swaps_per_month) {
     const alreadyActive = await c.env.DB.prepare("SELECT 1 FROM activations WHERE license_id = ? AND machine_id = ?")
-      .bind(r.license.id, r.machine).first();
+      .bind(lic.id, r.machine).first();
     if (!alreadyActive) {
       const swaps = await c.env.DB.prepare(
         "SELECT COUNT(*) AS n FROM audit_logs WHERE license_id = ? AND event = 'license.deactivated' AND created_at >= unixepoch() - 2592000",
-      ).bind(r.license.id).first<{ n: number }>();
-      if ((swaps?.n ?? 0) >= r.license.max_swaps_per_month) {
-        return fail(c, 429, "swap_limit_reached", `Monthly machine swap limit (${r.license.max_swaps_per_month}) reached`);
+      ).bind(lic.id).first<{ n: number }>();
+      if ((swaps?.n ?? 0) >= lic.max_swaps_per_month) {
+        return fail(c, 429, "swap_limit_reached", `Monthly machine swap limit (${lic.max_swaps_per_month}) reached`);
       }
     }
   }
 
-  if (r.license.evict_lru && r.license.max_machines > 0) {
+  const isBurst = rawBody.burst === true && lic.burst_seats > 0;
+
+  if (!isBurst && lic.evict_lru && lic.max_machines > 0) {
     await c.env.DB.prepare(
       `DELETE FROM activations
-       WHERE license_id = ?1
+       WHERE license_id = ?1 AND is_burst = 0
          AND NOT EXISTS (SELECT 1 FROM activations WHERE license_id = ?1 AND machine_id = ?2)
-         AND (SELECT COUNT(*) FROM activations WHERE license_id = ?1) >= ?3
-         AND machine_id = (SELECT machine_id FROM activations WHERE license_id = ?1 AND COALESCE(offline_until, 0) <= unixepoch() ORDER BY last_seen ASC, created_at ASC LIMIT 1)`,
-    ).bind(r.license.id, r.machine, r.license.max_machines).run();
+         AND (SELECT COUNT(*) FROM activations WHERE license_id = ?1 AND is_burst = 0) >= ?3
+         AND machine_id = (SELECT machine_id FROM activations WHERE license_id = ?1 AND is_burst = 0 AND COALESCE(offline_until, 0) <= unixepoch() ORDER BY last_seen ASC, created_at ASC LIMIT 1)`,
+    ).bind(lic.id, r.machine, lic.max_machines).run();
   }
 
-  const leaseExpiresAt = r.license.mode === "floating" ? now() + (r.license.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null;
+  const leaseExpiresAt = isBurst
+    ? now() + 300
+    : lic.mode === "floating"
+      ? now() + (lic.lease_seconds ?? DEFAULT_LEASE_SECONDS)
+      : null;
   const geo = geoFromRequest(c.req.raw);
 
-  const seat = await c.env.DB.prepare(
-    `INSERT INTO activations (license_id, machine_id, name, expires_at, country, city, asn)
-     SELECT l.id, ?2, ?3, ?4, ?5, ?6, ?7 FROM licenses l
-     WHERE l.id = ?1
-       AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
-         OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
-     ON CONFLICT (license_id, machine_id)
-       DO UPDATE SET last_seen = unixepoch(), name = COALESCE(excluded.name, name), expires_at = excluded.expires_at,
-                     country = COALESCE(excluded.country, country), city = COALESCE(excluded.city, city), asn = COALESCE(excluded.asn, asn)
-     RETURNING license_id`,
-  ).bind(r.license.id, r.machine, r.name, leaseExpiresAt, geo.country, geo.city, geo.asn).first();
+  const seat = isBurst
+    ? await c.env.DB.prepare(
+        `INSERT INTO activations (license_id, machine_id, name, expires_at, country, city, asn, is_burst)
+         SELECT l.id, ?2, ?3, ?4, ?5, ?6, ?7, 1 FROM licenses l
+         WHERE l.id = ?1
+           AND ((SELECT COUNT(*) FROM activations WHERE license_id = l.id AND is_burst = 1) < l.burst_seats
+             OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
+         ON CONFLICT (license_id, machine_id)
+           DO UPDATE SET last_seen = unixepoch(), expires_at = excluded.expires_at
+         RETURNING license_id`,
+      ).bind(lic.id, r.machine, r.name ?? "Burst agent", leaseExpiresAt, geo.country, geo.city, geo.asn).first()
+    : await c.env.DB.prepare(
+        `INSERT INTO activations (license_id, machine_id, name, expires_at, country, city, asn, is_burst)
+         SELECT l.id, ?2, ?3, ?4, ?5, ?6, ?7, 0 FROM licenses l
+         WHERE l.id = ?1
+           AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id AND is_burst = 0) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
+             OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
+         ON CONFLICT (license_id, machine_id)
+           DO UPDATE SET last_seen = unixepoch(), name = COALESCE(excluded.name, name), expires_at = excluded.expires_at,
+                         country = COALESCE(excluded.country, country), city = COALESCE(excluded.city, city), asn = COALESCE(excluded.asn, asn)
+         RETURNING license_id`,
+      ).bind(lic.id, r.machine, r.name, leaseExpiresAt, geo.country, geo.city, geo.asn).first();
+
   if (!seat) {
-    return fail(c, 409, "limit_reached", `This license is already active on ${r.license.max_machines} machine(s)`);
+    const { results: activeMachines } = await c.env.DB.prepare(
+      "SELECT machine_id, name, last_seen, country, city FROM activations WHERE license_id = ? AND is_burst = 0 ORDER BY last_seen ASC",
+    ).bind(lic.id).all();
+    return c.json({
+      error: "limit_reached",
+      message: `This license is already active on ${lic.max_machines} machine(s)`,
+      active_machines: activeMachines,
+    }, 409);
   }
-  trackMetric(c.env, "activate", r.license.product, geo.country);
-  await checkGeoAnomaly(c.env, r.license.id, geo, execCtx(c));
+  trackMetric(c.env, isBurst ? "burst_activate" : "activate", lic.product, geo.country);
+  await checkGeoAnomaly(c.env, lic.id, geo, execCtx(c));
   await recordEvent(c.env, {
-    licenseId: r.license.id, actor: "client", event: "license.activated",
-    details: { machine_id: r.machine, name: r.name, country: geo.country },
+    licenseId: lic.id, actor: "client", event: "license.activated",
+    details: { machine_id: r.machine, name: r.name, country: geo.country, ...(isBurst ? { burst: true } : {}) },
   }, execCtx(c));
-  return c.json(await issueToken(c, r.license, r.machine, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, productOverride: r.product }));
+  return c.json(await issueToken(c, lic, r.machine, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, burst: isBurst, productOverride: r.product }));
 });
 
 async function handleRefresh(c: C) {
@@ -669,14 +911,18 @@ async function handleRefresh(c: C) {
   const state = accessState(c, r.license);
   if ("error" in state) return state.error;
 
-  await cleanupActivations(c.env.DB, r.license);
+  const dayCheck = await consumeActiveDay(c, r.license);
+  if ("error" in dayCheck) return dayCheck.error;
+  const lic = dayCheck.license;
 
-  const leaseExpiresAt = r.license.mode === "floating" ? now() + (r.license.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null;
+  await cleanupActivations(c.env.DB, lic);
+
+  const leaseExpiresAt = lic.mode === "floating" ? now() + (lic.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null;
   const seat = await c.env.DB.prepare(
     "UPDATE activations SET last_seen = unixepoch(), expires_at = ?3 WHERE license_id = ?1 AND machine_id = ?2 RETURNING license_id",
-  ).bind(r.license.id, r.machine, leaseExpiresAt).first();
+  ).bind(lic.id, r.machine, leaseExpiresAt).first();
   if (!seat) return fail(c, 403, "not_activated", "This machine is not activated");
-  return c.json(await issueToken(c, r.license, r.machine, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, productOverride: r.product }));
+  return c.json(await issueToken(c, lic, r.machine, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, productOverride: r.product }));
 }
 
 app.post("/v1/refresh", handleRefresh);
@@ -940,11 +1186,42 @@ app.post("/v1/portal/license", async (c) => {
     expires_at: l.expires_at,
     fallback_until: l.fallback_until,
     lease_seconds: l.lease_seconds,
+    active_days_total: l.active_days_total,
+    active_days_used: l.active_days_used,
     has_billing_portal: Boolean(l.stripe_customer),
     is_subkey: Boolean(l.parent_id),
+    deep_link: deepLinkFor(c.env, l.product, key),
     activations: actRes.results,
     subkeys: subRes.results,
   });
+});
+
+// Signed B2B Compliance Proof: proves license ownership & seat count without exposing the secret key.
+app.post("/v1/portal/proof", async (c) => {
+  const body = await readBody(c);
+  const key = str(body.key);
+  if (!key) return fail(c, 400, "bad_request", "key is required");
+  const l = await c.env.DB.prepare("SELECT * FROM licenses WHERE key_hash = ?").bind(await hashKey(key)).first<License>();
+  if (!l) return fail(c, 404, "invalid_key", "This license key is not valid");
+  const expired = Boolean(l.expires_at && l.expires_at <= now());
+  const status = l.suspended ? "suspended" : (!l.paid || expired) ? (l.fallback_until ? "fallback" : "inactive") : "active";
+  const iat = now();
+  const exp = iat + 30 * 86400;
+  const claims = {
+    type: "compliance_proof",
+    sub: String(l.id),
+    holder: str(body.holder_name, 120) ?? l.email ?? `License #${l.id}`,
+    product: l.product,
+    plan: l.plan,
+    max_machines: l.max_machines,
+    status,
+    expires_at: l.expires_at,
+    fallback_until: l.fallback_until,
+    iat,
+    exp,
+  };
+  const proof = await signJwt(c.env.LICENSE_PRIVATE_KEY, claims);
+  return c.json({ proof, claims });
 });
 
 // Self-serve team sub-keys: issue a 1-seat member sub-key under a multi-seat parent license.
@@ -1348,6 +1625,18 @@ function adminFields(b: Record<string, unknown>) {
       return "max_swaps_per_month must be at least 1 or null";
     }
     set.max_swaps_per_month = b.max_swaps_per_month as number | null;
+  }
+  if ("active_days_total" in b) {
+    if (b.active_days_total !== null && (!Number.isInteger(b.active_days_total) || (b.active_days_total as number) < 1)) {
+      return "active_days_total must be at least 1 or null";
+    }
+    set.active_days_total = b.active_days_total as number | null;
+  }
+  if ("burst_seats" in b) {
+    if (!Number.isInteger(b.burst_seats) || (b.burst_seats as number) < 0 || (b.burst_seats as number) > 100) {
+      return "burst_seats must be a whole number between 0 and 100";
+    }
+    set.burst_seats = b.burst_seats as number;
   }
   return set;
 }

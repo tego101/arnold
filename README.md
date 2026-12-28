@@ -26,9 +26,11 @@ Stripe handles the payments. Arnold handles the keys.
 You built an app and want to sell it. Arnold issues a key when someone pays, limits how many machines it works on, and lets your app check it **without an internet connection**. You own the server, the data and the signing key.
 
 - **Paid for by Stripe:** a purchase or subscription becomes a license key. Refunds, disputes and cancellations update it for you.
-- **Every common license type:** per machine, floating seats, free trials, team keys, several products on one key, locked to a domain, or fully offline.
-- **Plans, features and quotas:** sell Basic and Pro from one app, with feature flags signed into the license and monthly or lifetime usage limits.
-- **Promo codes:** customers trade a voucher for a license at `/redeem`.
+- **Every common (and uncommon) license type:** per machine, floating seats, AI-agent burst seats, Active-Days time-bank licenses, free trials, team keys, several products on one key, locked to a domain, or fully offline.
+- **Zero-friction activation:** RFC 8628-style Device-Flow codes at `/device` (no key typing in CLIs), Smart Seat Handoff (`replace_machine_id` on `409`), and one-click deep-link activation (`APP_SCHEMES`).
+- **Plans, features and quotas:** sell Basic and Pro from one app, with feature flags signed into the license, monthly/lifetime usage limits, and drop-in MCP tool monetization (`guardMcpTool`).
+- **Promo codes & B2B proofs:** customers trade a voucher for a license at `/redeem`, or generate signed B2B compliance certificates in `/portal` without sharing their secret key.
+- **Privacy-first:** anonymous zero-phone-home revocation feed (`/v1/revocations`) alongside standard online refresh.
 - **Control when you need it:** grace periods, limits on swapping machines, license transfers, bulk keys and CSV export.
 - **Perpetual fallback:** canceled subscribers can keep the versions they paid for.
 - **Updates for your app:** feeds for Tauri, Electron and Sparkle, with downloads only for licensed customers.
@@ -37,7 +39,7 @@ You built an app and want to sell it. Arnold issues a key when someone pays, lim
 - **Manage it by chatting:** connect Claude Code or another MCP app. Creating, suspending or replacing a license waits for your approval.
 - **Your name on it:** use your own logo, color and home page, or run just the API.
 
-Webhooks for Polar, Paddle, Lemon Squeezy and Gumroad are **experimental**. They create licenses, but don't show the buyer the key or handle every refund and cancellation yet. Use Stripe if you're taking real payments.
+Webhooks for Polar, Paddle, Lemon Squeezy, Gumroad, and GitHub Sponsors are **experimental**. They create licenses, but don't show the buyer the key or handle every refund and cancellation yet. Use Stripe if you're taking real payments.
 
 ## Live demo
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { after, before, test } from "node:test";
-import { call, checkRelease, hasFeature, recordUsage, verify } from "../clients/js/license.mjs";
+import { call, checkRelease, guardMcpTool, hasFeature, isRevoked, pollDeviceFlow, recordUsage, startDeviceFlow, verify } from "../clients/js/license.mjs";
 import { start } from "./server.mjs";
 
 const prevPub = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
@@ -735,4 +735,105 @@ test("vouchers (/redeem), health, admin metrics, SVG badge, and CLI offline veri
     "bin/arnold.mjs", "verify", act.json.token, "--pub", s.publicKey, "--product", "promo-app", "--machine", "box-1",
   ], { encoding: "utf8" });
   assert.equal(JSON.parse(cliOut).product, "promo-app");
+});
+
+test("device-flow activation, smart seat handoff, active-days bank, and burst seats", async () => {
+  // Device-Flow Activation (RFC 8628-style)
+  assert.equal((await s.send("/device")).status, 200);
+  const lic = await s.admin("", "POST", { product: "cli-app", max_machines: 1, burst_seats: 2, features: ["ai"] });
+  const started = await startDeviceFlow(s.url, { product: "cli-app", machineId: "ssh-box", name: "Prod SSH" });
+  assert.match(started.user_code, /^[0-9A-Z]{3}-[0-9A-Z]{4}$/);
+  assert.equal((await pollDeviceFlow(s.url, started.device_code)).status, "pending");
+
+  const appRes = await s.send("/v1/device/approve", "POST", { user_code: started.user_code, key: lic.json.key });
+  assert.equal(appRes.status, 200);
+  const claimed = await pollDeviceFlow(s.url, started.device_code);
+  assert.equal(claimed.status, "approved");
+  assert.ok(await verify(claimed.token, { publicKey: s.publicKey, product: "cli-app", machineId: "ssh-box", feature: "ai" }));
+  // Re-polling a claimed code fails with 410
+  await assert.rejects(pollDeviceFlow(s.url, started.device_code), { code: "expired_code" });
+
+  // Smart Seat Handoff: 409 returns active_machines, and replace_machine_id swaps in 1 step
+  const full = await post("activate", lic.json.key, "new-laptop", "cli-app");
+  assert.equal(full.status, 409);
+  assert.equal(full.json.active_machines[0].machine_id, "ssh-box");
+  const swapped = await s.send("/v1/activate", "POST", {
+    key: lic.json.key, product: "cli-app", machine_id: "new-laptop", replace_machine_id: "ssh-box",
+  });
+  assert.equal(swapped.status, 200);
+  assert.equal((await post("refresh", lic.json.key, "ssh-box", "cli-app")).json.error, "not_activated");
+
+  // AI-Agent Burst Seats: allow ephemeral 5m burst seats beyond max_machines
+  const burst1 = await s.send("/v1/activate", "POST", { key: lic.json.key, product: "cli-app", machine_id: "agent-1", burst: true });
+  assert.equal(burst1.status, 200);
+  assert.equal(burst1.json.burst, true);
+
+  // Active-Days Time-Bank
+  const bank = await s.admin("", "POST", { product: "bank-app", active_days_total: 1 });
+  const day1 = await post("activate", bank.json.key, "pc", "bank-app");
+  assert.equal(day1.status, 200);
+  assert.equal(day1.json.active_days_remaining, 0);
+  // Same UTC day still works
+  assert.equal((await post("refresh", bank.json.key, "pc", "bank-app")).status, 200);
+  // Simulate next day -> exhausted
+  await s.db.prepare("UPDATE licenses SET last_active_day = '2020-01-01' WHERE id = ?").bind(bank.json.id).run();
+  assert.equal((await post("refresh", bank.json.key, "pc", "bank-app")).json.error, "active_days_exhausted");
+});
+
+test("zero-phone-home revocations, B2B compliance proofs, GitHub Sponsors, deep links, and MCP guard", async () => {
+  // Revocation feed + offline isRevoked()
+  const revLic = await s.admin("", "POST", { product: "priv-app", features: ["ai"] });
+  const act = await post("activate", revLic.json.key, "pc", "priv-app");
+  const claims = await verify(act.json.token, { publicKey: s.publicKey, product: "priv-app", machineId: "pc" });
+  const beforeList = (await s.send("/v1/revocations")).json;
+  assert.equal(await isRevoked(claims, beforeList), false);
+
+  await s.admin(`/${revLic.json.id}`, "PATCH", { suspended: true });
+  const afterList = (await s.send("/v1/revocations")).json;
+  assert.equal(await isRevoked(claims, afterList), true);
+
+  // Signed B2B Compliance Proof (zero secret key exposed)
+  const proofLic = await s.admin("", "POST", { product: "b2b-app", plan: "enterprise", max_machines: 25, email: "it@acme.com" });
+  const madeProof = await s.send("/v1/portal/proof", "POST", { key: proofLic.json.key, holder_name: "Acme Corp" });
+  assert.equal(madeProof.status, 200);
+  assert.ok(!madeProof.json.proof.includes(proofLic.json.key));
+  const verified = await s.send("/v1/verify-proof", "POST", { proof: madeProof.json.proof });
+  assert.equal(verified.status, 200);
+  assert.equal(verified.json.valid, true);
+  assert.equal(verified.json.proof.holder, "Acme Corp");
+  assert.equal(verified.json.proof.max_machines, 25);
+
+  // GitHub Sponsors webhook & Deep-Link Activation
+  const srv = await start({
+    bindings: {
+      GITHUB_SPONSORS_WEBHOOK_SECRET: "gh-secret",
+      GITHUB_SPONSORS_PRODUCT: "oss-pro",
+      APP_SCHEMES: JSON.stringify({ "oss-pro": "osspro://activate?key={KEY}" }),
+    },
+  });
+  try {
+    const ghBody = JSON.stringify({
+      action: "created",
+      sponsorship: { sponsor: { login: "octocat", email: "octo@gh.com" }, tier: { name: "Gold Sponsor", monthly_price_in_dollars: 25 } },
+    });
+    const ghSig = "sha256=" + createHmac("sha256", "gh-secret").update(ghBody).digest("hex");
+    const rGh = await fetch(srv.url + "/webhook/github-sponsors", {
+      method: "POST", body: ghBody, headers: { "x-hub-signature-256": ghSig },
+    });
+    assert.equal(rGh.status, 200);
+    const list = (await srv.admin("?q=oss-pro")).json.licenses;
+    assert.equal(list.length, 1);
+    const fullLic = (await srv.admin("/" + list[0].id)).json;
+    const portalRes = await srv.send("/v1/portal/license", "POST", { key: fullLic.key });
+    assert.equal(portalRes.json.deep_link, `osspro://activate?key=${encodeURIComponent(fullLic.key)}`);
+  } finally {
+    await srv.stop();
+  }
+
+  // MCP tool monetization guard (offline token + metered quota)
+  const quotaLic = await s.admin("", "POST", { product: "mcp-tool", quotas: { calls: { limit: 1, period: "monthly" } } });
+  const guarded = guardMcpTool({ server: s.url, product: "mcp-tool", metric: "calls", amount: 1 }, async () => ({ ok: true }));
+  assert.deepEqual(await guarded({ license_key: quotaLic.json.key }), { ok: true });
+  const second = await guarded({ license_key: quotaLic.json.key });
+  assert.equal(second.isError, true);
 });

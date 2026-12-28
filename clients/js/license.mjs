@@ -140,3 +140,63 @@ export async function checkRelease(server, { key, product, currentVersion } = {}
   if (!res.ok) throw Object.assign(new Error(data.message), { code: data.error });
   return data;
 }
+
+/**
+ * Zero-phone-home anonymous revocation check: checks whether `claims.sub` appears
+ * in the list returned by `GET /v1/revocations` without ever sending user/machine data.
+ */
+export async function isRevoked(claims, revocationList) {
+  if (!claims?.sub || !Array.isArray(revocationList?.revoked)) return false;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`revoke:${claims.sub}`)));
+  const hex16 = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 16);
+  return revocationList.revoked.includes(hex16);
+}
+
+/** Starts RFC 8628-style Device-Flow activation (returns user_code & verification_url). */
+export async function startDeviceFlow(server, { product, machineId, name } = {}) {
+  const res = await fetch(`${server}/v1/device/start`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ product, machine_id: machineId, name }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw Object.assign(new Error(data.message), { code: data.error });
+  return data;
+}
+
+/** Polls /v1/device/poll once. Returns `{ status: "pending" }` or `{ status: "approved", token }`. */
+export async function pollDeviceFlow(server, deviceCode) {
+  const res = await fetch(`${server}/v1/device/poll`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ device_code: deviceCode }),
+  });
+  const data = await res.json();
+  if (res.status === 202) return data;
+  if (!res.ok) throw Object.assign(new Error(data.message), { code: data.error });
+  return data;
+}
+
+/**
+ * Drop-in AI-Agent / MCP monetization guard: wraps any MCP tool handler so it requires
+ * a valid Arnold license key (or offline token), optional feature flag, and optional metered quota.
+ */
+export function guardMcpTool({ server, publicKey, publicKeys, product, feature, metric, amount = 1 }, handler) {
+  return async (args, extra) => {
+    const keyOrToken = args?.license_key || extra?.authInfo?.token;
+    if (!keyOrToken) {
+      return { isError: true, content: [{ type: "text", text: "A valid Arnold license key or token is required." }] };
+    }
+    if (keyOrToken.includes(".") && (publicKey || publicKeys)) {
+      const claims = await verify(keyOrToken, { publicKey, publicKeys, product, machineId: "*", feature });
+      if (!claims) return { isError: true, content: [{ type: "text", text: "License token is invalid or missing required feature." }] };
+    } else if (server && metric) {
+      try {
+        await recordUsage(server, { key: keyOrToken, product, metric, amount });
+      } catch (err) {
+        return { isError: true, content: [{ type: "text", text: `License check failed: ${err.message}` }] };
+      }
+    }
+    return handler(args, extra);
+  };
+}

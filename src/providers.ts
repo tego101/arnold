@@ -44,7 +44,7 @@ async function verifyPaddleSignature(secret: string, rawBody: string, header: st
 }
 
 type ProviderLicenseInput = {
-  provider: "polar" | "paddle" | "lemonsqueezy" | "gumroad";
+  provider: "polar" | "paddle" | "lemonsqueezy" | "gumroad" | "github_sponsors";
   sourceId: string;
   product: string;
   email: string | null;
@@ -262,6 +262,47 @@ providerWebhooks.post("/gumroad", async (c) => {
       email: strField("email") || null,
       maxMachines: Number(strField("quantity")) ? Number(strField("quantity")) * 3 : 3,
     });
+  }
+  return c.json({ received: true });
+});
+
+// ------------------------------------------------------------ GitHub Sponsors
+
+providerWebhooks.post("/github-sponsors", async (c) => {
+  if (!c.env.GITHUB_SPONSORS_WEBHOOK_SECRET) {
+    return c.json({ error: "not_configured", message: "GitHub Sponsors webhook not configured" }, 404);
+  }
+  const raw = await c.req.text();
+  const given = (c.req.header("x-hub-signature-256") ?? "").replace(/^sha256=/, "");
+  const expected = await hmacHex(c.env.GITHUB_SPONSORS_WEBHOOK_SECRET, raw);
+  if (!given || !(await secretEquals(given, expected))) {
+    return c.json({ error: "bad_signature", message: "GitHub Sponsors signature check failed" }, 400);
+  }
+  const payload = JSON.parse(raw) as {
+    action?: string;
+    sponsorship?: {
+      sponsor?: { login?: string; email?: string | null };
+      tier?: { name?: string; monthly_price_in_dollars?: number };
+    };
+  };
+  const login = payload.sponsorship?.sponsor?.login;
+  if (!login) return c.json({ received: true });
+  const sourceId = `github:${login.toLowerCase()}`;
+  const product = c.env.GITHUB_SPONSORS_PRODUCT?.trim() || "sponsor-app";
+
+  if (payload.action === "created" || payload.action === "tier_changed") {
+    const tierName = payload.sponsorship?.tier?.name?.toLowerCase().replace(/\s+/g, "-") || "sponsor";
+    await upsertProviderLicense(c.env, {
+      provider: "github_sponsors",
+      sourceId,
+      product,
+      email: payload.sponsorship?.sponsor?.email ?? `${login}@users.noreply.github.com`,
+      plan: tierName,
+      features: ["sponsor"],
+      maxMachines: 3,
+    });
+  } else if (payload.action === "cancelled") {
+    await revokeBySource(c.env, "github_sponsors", sourceId, "canceled");
   }
   return c.json({ received: true });
 });
