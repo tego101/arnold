@@ -627,6 +627,46 @@ $("ai-form").onsubmit = (e) => {
 };
 let timer; $("q").oninput = () => { clearTimeout(timer); timer = setTimeout(() => list(), 250); };
 $("mode-filter").onchange = () => list();
+
+// Auto-format structured inputs for cleaner UX.
+const slugify = (el) => {
+  el.addEventListener("input", () => {
+    const pos = el.selectionStart ?? el.value.length;
+    const clean = el.value.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9._-]/g, "");
+    if (el.value !== clean) {
+      const diff = el.value.length - clean.length;
+      el.value = clean;
+      el.setSelectionRange(Math.max(0, pos - diff), Math.max(0, pos - diff));
+    }
+  });
+};
+const cleanList = (el) => {
+  el.addEventListener("blur", () => {
+    const items = [...new Set(el.value.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean))];
+    el.value = items.join(", ");
+  });
+};
+const cleanEmail = (el) => {
+  el.addEventListener("blur", () => { el.value = el.value.trim().toLowerCase(); });
+};
+
+for (const el of document.querySelectorAll('input[name="product"], input[name="plan"], input[name="required_plan"]')) slugify(el);
+for (const el of document.querySelectorAll('input[name="features"], input[name="events"]')) cleanList(el);
+for (const el of document.querySelectorAll('input[type="email"]')) cleanEmail(el);
+F.quotas.addEventListener("blur", () => {
+  if (!F.quotas.value.trim()) return;
+  try { F.quotas.value = JSON.stringify(JSON.parse(F.quotas.value.trim())); } catch {}
+});
+$("q").addEventListener("paste", () => {
+  setTimeout(() => {
+    const raw = $("q").value.trim();
+    if (/^[0-9a-zA-Z]{25}$/.test(raw) && !raw.includes("@")) {
+      $("q").value = raw.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/(.{5})(?=.)/g, "$1-");
+      list();
+    }
+  }, 0);
+});
+
 token ? list() : signOut();
 </script>
 </html>

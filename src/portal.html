@@ -84,7 +84,7 @@
     <h2>Manage your license</h2>
     <p class="dim" style="margin:0">Enter your license key to inspect entitlements, deactivate machines, or open billing.</p>
     <form id="key-form">
-      <label>License key <input id="key-input" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" autocomplete="off" required></label>
+      <label>License key <input id="key-input" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" maxlength="29" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
       <div class="row"><button class="primary">Continue</button></div>
     </form>
     <p role="alert" id="lookup-error"></p>
@@ -109,6 +109,32 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
 const day = (s) => s ? new Date(s * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) : "Never";
 let licenseKey = "";
+
+/** Formats input as XXXXX-XXXXX-XXXXX-XXXXX-XXXXX (Crockford base32) while preserving caret position. */
+function formatKey(raw) {
+  const clean = raw.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-Z]/g, "").slice(0, 25);
+  return clean.replace(/(.{5})(?=.)/g, "$1-");
+}
+
+const keyInput = $("key-input");
+keyInput.oninput = () => {
+  const pos = keyInput.selectionStart ?? keyInput.value.length;
+  const rawBefore = keyInput.value.slice(0, pos).replace(/[^0-9a-zA-Z]/g, "").length;
+  const formatted = formatKey(keyInput.value);
+  if (keyInput.value !== formatted) {
+    keyInput.value = formatted;
+    // Map raw character index back to formatted index (accounting for dashes every 5 chars).
+    const nextPos = Math.min(formatted.length, rawBefore + Math.floor(Math.max(0, rawBefore - 1) / 5));
+    keyInput.setSelectionRange(nextPos, nextPos);
+  }
+};
+
+// Support #key=... fragment (never sent to server) from the interactive demo.
+if (location.hash.startsWith("#key=")) {
+  const prefill = formatKey(decodeURIComponent(location.hash.slice(5)));
+  if (prefill) keyInput.value = prefill;
+  history.replaceState(null, "", location.pathname);
+}
 
 async function post(path, body) {
   const r = await fetch("/v1/portal/" + path, {

@@ -181,6 +181,17 @@ async function verifyOffline(token, machineId) {
 
 const DEMO_TOKEN = "__DEMO_TOKEN__";
 
+const machineInput = $("machine");
+machineInput.oninput = () => {
+  const pos = machineInput.selectionStart ?? machineInput.value.length;
+  const clean = machineInput.value.toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9._-]/g, "");
+  if (machineInput.value !== clean) {
+    const diff = machineInput.value.length - clean.length;
+    machineInput.value = clean;
+    machineInput.setSelectionRange(Math.max(0, pos - diff), Math.max(0, pos - diff));
+  }
+};
+
 async function callApi(path, body, extraHeaders = {}) {
   $("err").textContent = "";
   const r = await fetch(path, {
@@ -198,6 +209,7 @@ $("issue").onclick = async () => {
   demo = res.data;
   $("workspace").hidden = false;
   $("open-portal").hidden = false;
+  $("open-portal").href = "/portal#key=" + encodeURIComponent(demo.key);
   $("key-out").textContent = demo.key;
   $("key-meta").innerHTML = "";
   for (const text of [
