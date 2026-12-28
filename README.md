@@ -53,7 +53,9 @@ npm install
 npm run setup
 ```
 
-Setup is a short wizard. It logs you in to Cloudflare, then asks for your name, web address, home page, color and logo. Nothing is created until you confirm. Then it makes the database and signing keys, deploys, and prints your private admin address, which has 6 random characters in it.
+Setup is a short wizard. It logs you in to Cloudflare, then asks for your name, web address, home page, color and logo. Nothing is created until you confirm. Then it makes the database and signing keys, deploys, and opens your admin page already signed in. The first steps are waiting for you there.
+
+Your admin address has 6 random characters in it, and `/admin` alone shows nothing. Run `npm run admin` whenever you want to open it.
 
 You can use a domain that's on your Cloudflare account or get a free `workers.dev` address. To skip the questions, run `npm run setup -- licenses.example.com --name "Your Company"`.
 

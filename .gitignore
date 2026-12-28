@@ -8,6 +8,8 @@ node_modules
 .env*
 deploy.json
 wrangler.prod.json
+wrangler.dev.json
+branding
 
 # Client build output
 target

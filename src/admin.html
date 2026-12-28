@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Arnold</title>
+<title>__BRAND__</title>
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style nonce="__NONCE__">
@@ -87,6 +87,8 @@
   .dim { color: var(--dim); }
   .mono { font-family: var(--mono); font-size: 12px; }
   .empty { padding: 36px 0; color: var(--dim); margin: 0; }
+  #first-steps h2 { color: var(--ink); }
+  #first-steps ol { margin: 14px 0 0; padding-left: 20px; display: grid; gap: 12px; color: var(--ink); }
   .badge {
     display: inline-block; padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px;
     font: 600 11px/1.2 var(--mono); letter-spacing: 0.04em; text-transform: uppercase; color: var(--dim);
@@ -120,7 +122,7 @@
 <main>
   <form id="login" hidden>
     <img class="logo" src="/logo.png" alt="" width="72" height="72">
-    <h1>Arnold</h1>
+    <h1>__BRAND__</h1>
     <label>Admin token <input id="token" type="password" autocomplete="current-password" required></label>
     <button class="primary">Sign in</button>
     <p role="alert" id="login-error"></p>
@@ -128,7 +130,7 @@
   <section id="app" hidden>
     <header>
       <img class="logo" src="/logo.png" alt="" width="36" height="36">
-      <h1>Arnold</h1>
+      <h1>__BRAND__</h1>
       <button id="webhooks-btn">Webhooks</button>
       <button id="releases-btn">Releases</button>
       <button id="audit-btn">Audit</button>
@@ -153,6 +155,14 @@
     <div class="scroll">
       <table><thead><tr><th>License</th><th>Product</th><th>Method</th><th>Status</th><th>Machines</th><th>Expires</th><th>Created</th></tr></thead><tbody id="rows"></tbody></table>
       <p class="empty" id="empty" hidden></p>
+      <div class="empty" id="first-steps" hidden>
+        <h2>First steps</h2>
+        <ol>
+          <li><button class="link" id="first-license" type="button">Create a test license</button> and try its key in your app.</li>
+          <li>Build this public key into your app, so it can check licenses offline: <code id="first-key"></code></li>
+          <li>Connect Stripe, so every purchase creates a license. The steps are in <span class="mono">docs/stripe.md</span>.</li>
+        </ol>
+      </div>
     </div>
     <p><button id="more" hidden>Load more</button></p>
   </section>
@@ -251,7 +261,7 @@
   <p role="alert" id="wh-error"></p>
   <div id="wh-list" style="margin-top:12px"></div>
   <form id="wh-form" class="section">
-    <label>Endpoint URL <input name="url" type="url" placeholder="https://example.com/arnold-hook" required></label>
+    <label>Endpoint URL <input name="url" type="url" placeholder="https://example.com/license-hook" required></label>
     <label>Events (comma-separated, * for all) <input name="events" value="*" required></label>
     <div class="row"><button class="primary">Add webhook</button><button type="button" id="wh-close">Close</button></div>
   </form>
@@ -313,6 +323,9 @@ const $ = (id) => document.getElementById(id);
 const form = $("d-form"), F = form.elements;
 let token = "";
 try { token = sessionStorage.getItem("admin") ?? ""; } catch {}
+// "npm run admin" opens this page with the token after the #, which browsers never send to a server.
+const handed = new URLSearchParams(location.hash.slice(1)).get("token");
+if (handed) { token = handed; history.replaceState(null, "", location.pathname); }
 const keep = (t) => { token = t; try { t ? sessionStorage.setItem("admin", t) : sessionStorage.removeItem("admin"); } catch {} };
 let current = null, next = null, listing = 0;
 
@@ -365,8 +378,13 @@ async function list(more = false) {
         el("td", { textContent: day(l.expires_at) }), el("td", { textContent: day(l.created_at) })));
     }
     next = data.next; $("more").hidden = !next;
-    $("empty").hidden = $("rows").childElementCount > 0;
-    $("empty").textContent = q || mode ? "No licenses match that filter." : "No licenses yet. They appear here after a Stripe purchase, or create one yourself.";
+    const none = !$("rows").childElementCount, filtered = Boolean(q || mode);
+    $("empty").hidden = !none || !filtered;
+    $("empty").textContent = "No licenses match that filter.";
+    $("first-steps").hidden = !none || filtered;
+    if (none && !filtered && !$("first-key").textContent) {
+      fetch("/v1/public-key").then((r) => r.json()).then((k) => { $("first-key").textContent = k.x; }).catch(() => {});
+    }
   } catch (e) { if (token) { $("login").hidden = true; $("app").hidden = false; $("error").textContent = e.message; } }
 }
 
@@ -471,7 +489,7 @@ $("d-close").onclick = () => $("dialog").close();
 $("dialog").onclose = () => { $("d-key").textContent = ""; };
 $("bulk-dialog").onclose = () => { $("bulk-out").textContent = ""; $("bulk-out").hidden = true; };
 $("wh-dialog").onclose = () => { $("wh-secret").textContent = ""; $("wh-secret-box").hidden = true; };
-$("new").onclick = () => fill(null);
+$("new").onclick = $("first-license").onclick = () => fill(null);
 $("more").onclick = () => list(true);
 $("logout").onclick = () => { signOut(); $("login-error").textContent = ""; };
 $("login").onsubmit = (e) => { e.preventDefault(); keep($("token").value.trim()); $("token").value = ""; $("login-error").textContent = ""; list(); };
@@ -483,7 +501,7 @@ $("export-csv").onclick = async () => {
     const r = await fetch(location.pathname + "/api/licenses/export.csv?" + params, { headers: { authorization: "Bearer " + token } });
     if (!r.ok) throw new Error("Export failed");
     const blob = await r.blob();
-    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "arnold-licenses.csv" });
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "licenses.csv" });
     a.click(); URL.revokeObjectURL(a.href);
   } catch (e) { $("error").textContent = e.message; }
 };
@@ -674,6 +692,7 @@ $("q").addEventListener("paste", () => {
   }, 0);
 });
 
+if (handed) keep(handed);
 token ? list() : signOut();
 </script>
 </html>

@@ -1,9 +1,10 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
-import { html } from "hono/html";
+import { html, raw } from "hono/html";
 import Stripe from "stripe";
 import adminPage from "./admin.html";
 import { aiAdmin, mcp } from "./ai";
+import { brandOf, brandPage } from "./brand";
 import { checkGeoAnomaly, edgeCachedJson, enforceRateLimit, geoFromRequest, handleScheduled, trackMetric, verifyTurnstile } from "./cf";
 import { b64url, deriveKey, hashKey, normalizePrefix, publicJwks, secretEquals, signJwt } from "./crypto";
 import { checkRateLimit, hmacHex, isSafeExternalUrl, recordEvent, sendWebhook } from "./events";
@@ -36,6 +37,11 @@ export interface Env {
   RATE_LIMIT_PER_MIN?: string; // Optional per-IP rate limit per minute on public POST endpoints (default 120, "0" disables)
   CORS_ORIGIN?: string; // Optional allowed CORS origin(s) for /v1/* (default "*")
   DEMO_MODE?: string; // Set to "1" to enable the public interactive /demo sandbox
+  HOME_PAGE?: string; // What / shows: "portal" (default), "landing" (Arnold's own page), "off", or an https:// address to redirect to
+  PORTAL?: string; // "off" removes the customer portal and its API
+  BRAND_NAME?: string; // Shown instead of "Arnold"
+  BRAND_ACCENT?: string; // "#rrggbb", or "#light,#dark"
+  BRAND_LOGO?: string; // Set by the deploy script when branding/logo.png exists
   KEY_SECRET: string;
   ADMIN_TOKEN: string;
   ADMIN_PATH: string; // the admin page lives at /<ADMIN_PATH>/admin
@@ -154,7 +160,16 @@ async function cleanupActivations(db: D1Database, l: Pick<License, "id" | "stale
 
 // ----------------------------------------------------------------- home & docs
 
+// With PORTAL=off, Arnold is just the API and the admin page.
+const portalOff = (c: C) => c.env.PORTAL === "off";
+app.use("/portal", (c, next) => (portalOff(c) ? Promise.resolve(c.notFound()) : next()));
+app.use("/v1/portal/*", (c, next) => (portalOff(c) ? Promise.resolve(c.notFound()) : next()));
+
 app.get("/", (c) => {
+  // A landing page of your own, branding/index.html, is served before this runs.
+  const home = c.env.HOME_PAGE?.trim() || "portal";
+  if (home.startsWith("https://")) return c.redirect(home);
+  if (home !== "landing") return home === "off" || portalOff(c) ? c.notFound() : c.redirect("/portal");
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   c.header("Content-Security-Policy",
     `default-src 'none'; style-src 'nonce-${nonce}'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'`);
@@ -296,7 +311,7 @@ app.post("/v1/demo/issue", async (c) => {
 });
 
 app.get("/v1/openapi.json", (c) =>
-  edgeCachedJson(c.req.raw, 300, async () => openApiSpec(new URL(c.req.url).origin), execCtx(c)));
+  edgeCachedJson(c.req.raw, 300, async () => openApiSpec(new URL(c.req.url).origin, brandOf(c.env).name), execCtx(c)));
 
 // ---------------------------------------------------------------- public API
 
@@ -712,7 +727,7 @@ app.get("/portal", (c) => {
   c.header("Referrer-Policy", "no-referrer");
   c.header("Content-Security-Policy",
     `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
-  return c.html(portalPage.replaceAll("__NONCE__", nonce));
+  return c.html(brandPage(portalPage, c.env, nonce));
 });
 
 async function portalLicense(c: C) {
@@ -927,12 +942,13 @@ app.get("/success", async (c) => {
       : html`<h1>Thanks for your purchase</h1>
           ${keys.map((k) => html`<p>${k.product}</p><code>${k.key}</code>`)}
           <p>Save your key somewhere safe. This page's address will also show it again, so keep the address private.</p>
-          <p><a href="/portal">Manage machines &amp; billing →</a></p>`;
+          ${portalOff(c) ? "" : html`<p><a href="/portal">Manage machines &amp; billing →</a></p>`}`;
+  const brand = brandOf(c.env);
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   c.header("Content-Security-Policy",
     `default-src 'none'; style-src 'nonce-${nonce}'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'`);
   return c.html(html`<!doctype html><html lang="en"><meta charset="utf-8">
-    <meta name="viewport" content="width=device-width"><title>Your license - Arnold</title>
+    <meta name="viewport" content="width=device-width"><title>Your license - ${brand.name}</title>
     <link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <style nonce="${nonce}">:root{color-scheme:light dark;--bg:light-dark(#f4f3ef,#0e100f);--surface:light-dark(#fff,#141715);
     --line:light-dark(#e3e1da,#222624);--ink:light-dark(#111210,#ecebe6);--dim:light-dark(#5b5d58,#8c9088);
@@ -943,8 +959,8 @@ app.get("/success", async (c) => {
     code{display:block;padding:12px 14px;background:var(--surface);border:1px solid var(--line);border-radius:10px;
     font:16px ui-monospace,"SF Mono",Menlo,monospace;user-select:all;overflow-wrap:anywhere}
     a{color:var(--accent);font-weight:600;text-underline-offset:3px}
-    .logo{display:block}@media (prefers-color-scheme:dark){.logo{filter:drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2)}}</style>
-    <img class="logo" src="/logo.png" alt="Arnold" width="64" height="64">
+    .logo{display:block}@media (prefers-color-scheme:dark){.logo{filter:drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2)}}${raw(brand.css)}</style>
+    ${brand.showLogo ? html`<img class="logo" src="/logo.png" alt="${brand.name}" width="64" height="64">` : html`<p>${brand.name}</p>`}
     ${body}</html>`);
 });
 
@@ -1428,7 +1444,7 @@ app.get("/:slug/admin", (c) => {
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   c.header("Content-Security-Policy",
     `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
-  return c.html(adminPage.replaceAll("__NONCE__", nonce));
+  return c.html(brandPage(adminPage, c.env, nonce));
 });
 
 app.notFound((c) => fail(c, 404, "not_found", "No such endpoint"));

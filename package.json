@@ -3,8 +3,9 @@
   "version": "1.0.0",
   "description": "A software licensing server for Cloudflare Workers and D1",
   "scripts": {
+    "admin": "node scripts/cloudflare.mjs admin",
     "keygen": "node scripts/keygen.mjs",
-    "dev": "wrangler d1 migrations apply licenses --local && wrangler dev",
+    "dev": "node scripts/cloudflare.mjs dev",
     "check": "tsc",
     "test": "node --test test/*.test.mjs",
     "db:migrate": "node scripts/cloudflare.mjs migrate",

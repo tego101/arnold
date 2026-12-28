@@ -514,7 +514,7 @@ test("demo mode is 404 by default, protected against abuse, and works end-to-end
   assert.equal((await s.send("/demo")).status, 404);
   assert.equal((await s.send("/v1/demo/issue", "POST", { mode: "node_locked" })).status, 404);
 
-  const demoSrv = await start({ bindings: { DEMO_MODE: "1" } });
+  const demoSrv = await start({ bindings: { DEMO_MODE: "1", HOME_PAGE: "landing" } });
   try {
     const home = await demoSrv.send("/");
     assert.match(home.text, /Try Live Demo/);
