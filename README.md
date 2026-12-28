@@ -1,6 +1,9 @@
 <div align="center">
 
-<img src="public/logo.png" alt="Arnold" width="220">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/arnold-logo-dark.png">
+  <img src="public/logo.png" alt="Arnold" width="220">
+</picture>
 
 # Arnold
 
