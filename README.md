@@ -26,13 +26,14 @@ Stripe handles the payments. Arnold handles the keys.
 You built an app and want to sell it. Arnold issues a key when someone pays, limits how many machines it works on, and lets your app check it **without an internet connection**. You own the server, the data and the signing key.
 
 - **Sell with any provider:** Stripe, Polar.sh, Paddle, Lemon Squeezy, and Gumroad webhooks turn purchases and subscriptions into license keys. Refunds, disputes, and cancellations are handled automatically.
-- **Every common license type:** per machine, floating seats, free trials, team sub-keys, key prefixes, and self-serve offline `.lic` files.
+- **Every common license type:** per machine, floating seats, free trials, multi-product suites, domain-locked licenses, team sub-keys, custom key prefixes, and self-serve offline `.lic` files.
+- **Promo codes & lifecycle:** voucher redemption at `/redeem`, grace periods, monthly machine-swap caps, license transfers, and bulk key generation / CSV export.
 - **Plans, features & quotas:** sell Basic and Pro from one app, with feature flags signed into the license and optional monthly/lifetime usage quotas.
-- **Perpetual fallback & auto-updates:** canceled subscribers keep the versions they paid for, with native Tauri, Electron, and Sparkle updater feeds plus free Cloudflare R2 license-gated binary downloads.
-- **Works offline:** licenses are signed with Ed25519 and checked on the customer's machine with 7 SDKs (JS, Go, Python, Rust, Swift, C#, C++).
-- **Customers help themselves:** view entitlements, see activation locations, manage team sub-keys, download offline `.lic` files, and free up machines at `/portal`.
+- **Perpetual fallback & auto-updates:** canceled subscribers keep the versions they paid for, with native Tauri, Electron, and Sparkle updater feeds, SVG version badges, and free Cloudflare R2 license-gated binary downloads.
+- **Works offline:** licenses are signed with Ed25519 and checked on the customer's machine with 7 SDKs (JS, Go, Python, Rust, Swift, C#, C++) plus a zero-dep CLI (`bin/arnold.mjs`).
+- **Customers help themselves:** view entitlements, see activation locations, manage team sub-keys, download offline `.lic` files, redeem vouchers, and free up machines at `/portal` and `/redeem`.
 - **Manage it by chatting:** connect Claude Code or another MCP app. Creating, suspending, or rotating a license waits for your approval.
-- **Free Cloudflare stack:** one Worker, one D1 database, daily Cron triggers, edge caching, `request.cf` geo/anomaly detection, and optional free R2/Turnstile/Analytics Engine bindings.
+- **Free Cloudflare stack:** one Worker, one D1 database, daily Cron triggers, edge caching, `request.cf` geo/anomaly detection, `/v1/health`, and optional free R2, Turnstile, Analytics Engine, and Cloudflare Access SSO.
 
 ## Live demo
 
@@ -129,9 +130,25 @@ Approval happens inside Arnold, so an AI app set to auto-approve can't skip it. 
 
 Customers sign in with their license key to view entitlements, see activation locations, free up old machines, download self-serve offline `.lic` files, or open the Stripe billing portal. For multi-seat team licenses, the owner can issue and revoke individual 1-seat member sub-keys right in `/portal` instead of sharing one master key across the team.
 
+## CLI
+
+Arnold includes a zero-dependency CLI ([bin/arnold.mjs](bin/arnold.mjs)) for terminal and CI/CD workflows:
+
+```sh
+# Verify any Ed25519 token offline
+node bin/arnold.mjs verify <token> --pub <x> --product my-app --machine pc-1
+
+# Publish a release and upload its binary to Cloudflare R2 in one step
+node bin/arnold.mjs releases push my-app 2.4.0 ./dist/app.dmg --platform darwin-aarch64
+
+# Create a promo voucher, transfer a license, or check server health
+node bin/arnold.mjs vouchers create my-app --code LAUNCH2026 --uses 50 --plan pro
+node bin/arnold.mjs health --url https://arnold.tego.dev
+```
+
 ## Cloudflare free-tier extras
 
-Out of the box, Arnold uses a daily Cron trigger (cleanup + `license.expiring_soon` webhooks), free `request.cf` geo/anomaly detection, and edge caching. You can also bind optional free-tier **Cloudflare R2** (for $0-egress license-gated binary downloads & nightly backups), native **Rate Limiting**, **Analytics Engine**, and **Turnstile** — see [docs/cloudflare.md](docs/cloudflare.md).
+Out of the box, Arnold uses a daily Cron trigger (cleanup + `license.expiring_soon` webhooks), free `request.cf` geo/anomaly detection, `/v1/health`, dynamic SVG release badges (`/v1/badge/:product`), and edge caching. You can also bind optional free-tier **Cloudflare R2** (for $0-egress license-gated binary downloads & nightly backups), **Cloudflare Access SSO** (free up to 50 users), native **Rate Limiting**, **Analytics Engine**, and **Turnstile** — see [docs/cloudflare.md](docs/cloudflare.md).
 
 ## How it works
 
