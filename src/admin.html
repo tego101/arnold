@@ -177,7 +177,10 @@
       </label>
       <label>Plan / Tier <input name="plan" placeholder="pro, team, enterprise" maxlength="100"></label>
     </div>
-    <label>Feature flags (comma-separated) <input name="features" placeholder="ai, sync, export"></label>
+    <div class="two">
+      <label>Feature flags (comma-separated) <input name="features" placeholder="ai, sync, export"></label>
+      <label>Key prefix (optional, e.g. MYAPP) <input name="key_prefix" placeholder="None" maxlength="12"></label>
+    </div>
     <label>Metered quotas JSON <input name="quotas" placeholder='{"api_calls":{"limit":1000,"period":"monthly"}}'></label>
     <div class="two">
       <label>Machine limit <input name="max_machines" type="number" min="0" step="1" required></label>
@@ -376,6 +379,8 @@ function fill(l) {
   $("d-key").hidden = isNew; $("d-key").textContent = l?.key ?? "";
   F.mode.value = l?.mode ?? "node_locked";
   F.plan.value = l?.plan ?? "";
+  F.key_prefix.value = l?.key_prefix ?? "";
+  F.key_prefix.disabled = !isNew;
   F.features.value = (l?.features ?? []).join(", ");
   F.quotas.value = l?.quotas && Object.keys(l.quotas).length ? JSON.stringify(l.quotas) : "";
   F.max_machines.value = l?.max_machines ?? 3;
@@ -397,7 +402,8 @@ function fill(l) {
     $("d-machines").append(el("h3", { textContent: `Machines (${l.machines} / ${l.max_machines})` }));
     if (!l.activations.length) $("d-machines").append(el("p", { className: "dim", textContent: "Not activated anywhere yet." }));
     for (const a of l.activations) {
-      const sub = "Last seen " + day(a.last_seen) + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "");
+      const loc = [a.city, a.country].filter(Boolean).join(", ");
+      const sub = "Last seen " + day(a.last_seen) + (loc ? ` · ${loc}` : "") + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "");
       $("d-machines").append(el("div", { className: "machine" },
         el("div", {}, a.name || a.machine_id, el("br"), el("span", { className: "dim", textContent: sub })),
         el("button", { textContent: "Remove", className: "danger", onclick: () => act(() => api(`/${l.id}/activations?` + new URLSearchParams({ machine_id: a.machine_id }), "DELETE")) })));
@@ -433,6 +439,7 @@ form.onsubmit = (e) => {
   const body = {
     mode: F.mode.value,
     plan: F.plan.value.trim() || null,
+    ...(!current && F.key_prefix.value.trim() ? { key_prefix: F.key_prefix.value.trim() } : {}),
     features: F.features.value.split(",").map((s) => s.trim()).filter(Boolean),
     quotas,
     max_machines: F.max_machines.valueAsNumber,

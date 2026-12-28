@@ -25,14 +25,14 @@ Stripe handles the payments. Arnold handles the keys.
 
 You built an app and want to sell it. Arnold issues a key when someone pays, limits how many machines it works on, and lets your app check it **without an internet connection**. You own the server, the data and the signing key.
 
-- **Sell:** Stripe purchases and subscriptions turn into license keys. Refunds and cancellations are handled too.
-- **Every common license type:** per machine, floating seats, free trials and offline license files.
-- **Plans and features:** sell Basic and Pro from one app, with feature flags signed into the license and optional usage quotas.
-- **Perpetual fallback:** a subscriber who cancels keeps the versions they paid for.
-- **Works offline:** licenses are signed with Ed25519 and checked on the customer's machine.
-- **Customers help themselves:** they can see their license and free up an old machine at `/portal`.
-- **Manage it by chatting:** connect Claude Code or another MCP app. Creating or suspending a license waits for your approval.
-- **Small:** one Cloudflare Worker and one D1 database. Low-volume use fits Cloudflare's free plan.
+- **Sell with any provider:** Stripe, Polar.sh, Paddle, Lemon Squeezy, and Gumroad webhooks turn purchases and subscriptions into license keys. Refunds, disputes, and cancellations are handled automatically.
+- **Every common license type:** per machine, floating seats, free trials, team sub-keys, key prefixes, and self-serve offline `.lic` files.
+- **Plans, features & quotas:** sell Basic and Pro from one app, with feature flags signed into the license and optional monthly/lifetime usage quotas.
+- **Perpetual fallback & auto-updates:** canceled subscribers keep the versions they paid for, with native Tauri, Electron, and Sparkle updater feeds plus free Cloudflare R2 license-gated binary downloads.
+- **Works offline:** licenses are signed with Ed25519 and checked on the customer's machine with 7 SDKs (JS, Go, Python, Rust, Swift, C#, C++).
+- **Customers help themselves:** view entitlements, see activation locations, manage team sub-keys, download offline `.lic` files, and free up machines at `/portal`.
+- **Manage it by chatting:** connect Claude Code or another MCP app. Creating, suspending, or rotating a license waits for your approval.
+- **Free Cloudflare stack:** one Worker, one D1 database, daily Cron triggers, edge caching, `request.cf` geo/anomaly detection, and optional free R2/Turnstile/Analytics Engine bindings.
 
 ## Live demo
 
@@ -63,7 +63,7 @@ You can create licenses by hand right away. To sell them, [connect Stripe](docs/
 
 ## Add it to your app
 
-There are small clients for [JavaScript](clients/js), [Go](clients/go), [Python](clients/python) and [Rust](clients/rust). They aren't on package registries yet, so copy the one you need. The Rust client only checks licenses offline; make its server calls with any HTTP library.
+There are small clients for [JavaScript](clients/js), [Go](clients/go), [Python](clients/python), [Rust](clients/rust), [Swift](clients/swift), [C#](clients/csharp) and [C++](clients/cpp). They aren't on package registries yet, so copy the one you need. The Rust and C++ clients only check licenses offline; make server calls with any HTTP library.
 
 ```js
 import { call, hasFeature, verify } from "./license.mjs";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { generateKeyPairSync } from "node:crypto";
+import { createHmac, generateKeyPairSync } from "node:crypto";
 import { after, before, test } from "node:test";
 import { call, checkRelease, hasFeature, recordUsage, verify } from "../clients/js/license.mjs";
 import { start } from "./server.mjs";
@@ -544,4 +544,115 @@ test("demo mode is 404 by default, protected against abuse, and works end-to-end
   } finally {
     await demoSrv.stop();
   }
+});
+
+test("prefixed keys, team sub-keys, and self-serve portal offline .lic files", async () => {
+  const team = await s.admin("", "POST", { product: "team-app", max_machines: 2, plan: "team", features: ["sso"], key_prefix: "TEAM" });
+  assert.equal(team.status, 201);
+  assert.match(team.json.key, /^TEAM-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}-[0-9A-Z]{5}$/);
+
+  // Issue a member sub-key from /portal
+  const sub = await s.send("/v1/portal/subkeys", "POST", { key: team.json.key, email: "dev@co.com", name: "Alice" });
+  assert.equal(sub.status, 201);
+  assert.match(sub.json.key, /^TEAM-/);
+  assert.equal((await post("activate", sub.json.key, "alice-mac", "team-app")).status, 200);
+
+  // Suspending parent immediately blocks the sub-key too
+  await s.admin(`/${team.json.id}`, "PATCH", { suspended: true });
+  assert.equal((await post("refresh", sub.json.key, "alice-mac", "team-app")).json.error, "suspended");
+  await s.admin(`/${team.json.id}`, "PATCH", { suspended: false });
+  assert.equal((await post("refresh", sub.json.key, "alice-mac", "team-app")).status, 200);
+
+  // Revoke sub-key from /portal
+  assert.equal((await s.send("/v1/portal/subkeys/revoke", "POST", { key: team.json.key, subkey_id: sub.json.id })).status, 200);
+  assert.equal((await post("refresh", sub.json.key, "alice-mac", "team-app")).status, 404);
+
+  // Self-serve offline .lic from /portal
+  const offLic = await s.admin("", "POST", { product: "airgap-app", mode: "offline", max_machines: 1, features: ["pro"] });
+  const dl = await s.send("/v1/portal/offline-file", "POST", { key: offLic.json.key, machine_id: "bunker-1" });
+  assert.equal(dl.status, 200);
+  const claims = await verify(dl.json.license_file, { publicKey: s.publicKey, product: "airgap-app", machineId: "bunker-1", feature: "pro" });
+  assert.ok(claims && claims.offline === true);
+});
+
+test("multi-provider billing webhooks (Polar, Paddle, Lemon Squeezy, Gumroad)", async () => {
+  const srv = await start({
+    bindings: {
+      POLAR_WEBHOOK_SECRET: "whsec_" + Buffer.from("polar-secret").toString("base64"),
+      PADDLE_WEBHOOK_SECRET: "paddle-secret",
+      LEMONSQUEEZY_WEBHOOK_SECRET: "ls-secret",
+      GUMROAD_SELLER_ID: "seller_123",
+    },
+  });
+  try {
+    const ts = String(Math.floor(Date.now() / 1000));
+
+    // Polar.sh
+    const polarBody = JSON.stringify({ type: "order.created", data: { id: "ord_1", metadata: { license_product: "polar-app", license_plan: "pro" }, customer: { email: "p@ex.com" } } });
+    const polarSig = createHmac("sha256", Buffer.from("polar-secret")).update(`msg_1.${ts}.${polarBody}`).digest("base64");
+    const rPolar = await fetch(srv.url + "/webhook/polar", {
+      method: "POST", body: polarBody,
+      headers: { "webhook-id": "msg_1", "webhook-timestamp": ts, "webhook-signature": `v1,${polarSig}` },
+    });
+    assert.equal(rPolar.status, 200);
+    assert.equal((await srv.admin("?q=polar-app")).json.licenses.length, 1);
+
+    // Paddle
+    const paddleBody = JSON.stringify({ event_type: "transaction.completed", data: { id: "txn_1", custom_data: { license_product: "paddle-app", email: "pad@ex.com" } } });
+    const paddleSig = createHmac("sha256", "paddle-secret").update(`${ts}:${paddleBody}`).digest("hex");
+    const rPaddle = await fetch(srv.url + "/webhook/paddle", {
+      method: "POST", body: paddleBody, headers: { "paddle-signature": `ts=${ts};h1=${paddleSig}` },
+    });
+    assert.equal(rPaddle.status, 200);
+    assert.equal((await srv.admin("?q=paddle-app")).json.licenses.length, 1);
+
+    // Lemon Squeezy
+    const lsBody = JSON.stringify({ meta: { event_name: "order_created", custom_data: { license_product: "ls-app" } }, data: { id: "ls_1", attributes: { user_email: "ls@ex.com" } } });
+    const lsSig = createHmac("sha256", "ls-secret").update(lsBody).digest("hex");
+    const rLs = await fetch(srv.url + "/webhook/lemonsqueezy", {
+      method: "POST", body: lsBody, headers: { "x-signature": lsSig },
+    });
+    assert.equal(rLs.status, 200);
+    assert.equal((await srv.admin("?q=ls-app")).json.licenses.length, 1);
+
+    // Gumroad
+    const gumBody = new URLSearchParams({ seller_id: "seller_123", sale_id: "sale_1", product_permalink: "gum-app", email: "g@ex.com" });
+    const rGum = await fetch(srv.url + "/webhook/gumroad", { method: "POST", body: gumBody });
+    assert.equal(rGum.status, 200);
+    assert.equal((await srv.admin("?q=gum-app")).json.licenses.length, 1);
+
+    // Forged signature rejected
+    const bad = await fetch(srv.url + "/webhook/lemonsqueezy", { method: "POST", body: lsBody, headers: { "x-signature": "bad" } });
+    assert.equal(bad.status, 400);
+  } finally {
+    await srv.stop();
+  }
+});
+
+test("native updater feeds (Tauri, Electron, Sparkle) and license-gated download", async () => {
+  const base = Math.floor(Date.now() / 1000);
+  await s.adminApi("releases", "", "POST", {
+    product: "desk-app", version: "3.0.0", released_at: base - 10,
+    download_url: "https://dl.example/desk-3.0.0.tar.gz", platform: "darwin-aarch64",
+    signature: "dW50cnVzdGVkIGNvbW1lbnQ=", sha256: "abc123", file_size: 4096, notes: "Big release",
+  });
+
+  const tauri = await s.send("/v1/updates/tauri/desk-app/darwin-aarch64/2.0.0");
+  assert.equal(tauri.status, 200);
+  assert.equal(tauri.json.version, "3.0.0");
+  assert.equal(tauri.json.platforms["darwin-aarch64"].url, "https://dl.example/desk-3.0.0.tar.gz");
+  assert.equal((await s.send("/v1/updates/tauri/desk-app/darwin-aarch64/3.0.0")).status, 204);
+
+  const elec = await s.send("/v1/updates/electron/desk-app/latest.yml");
+  assert.equal(elec.status, 200);
+  assert.match(elec.text, /version: 3\.0\.0/);
+
+  const sparkle = await s.send("/v1/updates/sparkle/desk-app/appcast.xml");
+  assert.equal(sparkle.status, 200);
+  assert.match(sparkle.text, /<sparkle:version>3\.0\.0<\/sparkle:version>/);
+
+  const lic = await s.admin("", "POST", { product: "desk-app" });
+  const dl = await s.send("/v1/releases/download", "POST", { key: lic.json.key, product: "desk-app" });
+  assert.equal(dl.status, 200);
+  assert.equal(dl.json.download_url, "https://dl.example/desk-3.0.0.tar.gz");
 });

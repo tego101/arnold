@@ -84,7 +84,7 @@
     <h2>Manage your license</h2>
     <p class="dim" style="margin:0">Enter your license key to inspect entitlements, deactivate machines, or open billing.</p>
     <form id="key-form">
-      <label>License key <input id="key-input" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" maxlength="29" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
+      <label>License key <input id="key-input" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" maxlength="42" autocomplete="off" autocapitalize="characters" spellcheck="false" required></label>
       <div class="row"><button class="primary">Continue</button></div>
     </form>
     <p role="alert" id="lookup-error"></p>
@@ -102,6 +102,28 @@
 
     <h3 id="m-title">Active machines</h3>
     <div class="list" id="m-list"></div>
+
+    <div id="offline-box" hidden>
+      <h3>Offline activation (.lic)</h3>
+      <p class="dim" style="margin:0 0 10px">Enter your air-gapped machine ID to download a signed offline license file.</p>
+      <div class="row">
+        <input id="off-machine" placeholder="machine-id" style="flex:1">
+        <button class="primary" id="off-dl">Download .lic</button>
+      </div>
+    </div>
+
+    <div id="team-box" hidden>
+      <h3 id="s-title">Team sub-keys</h3>
+      <div class="list" id="s-list"></div>
+      <div class="row" style="margin-top:12px">
+        <input id="sub-email" type="email" placeholder="teammate@company.com" style="flex:1">
+        <button class="primary" id="sub-add">Issue sub-key</button>
+      </div>
+      <div id="sub-new" hidden style="margin-top:12px">
+        <p class="dim" style="margin:0 0 6px">Share this member sub-key now (won't be shown again):</p>
+        <code id="sub-key" style="display:block;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:10px;font:14px var(--mono);user-select:all"></code>
+      </div>
+    </div>
   </section>
 </main>
 <script type="module" nonce="__NONCE__">
@@ -110,9 +132,16 @@ const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.crea
 const day = (s) => s ? new Date(s * 1000).toLocaleDateString(undefined, { dateStyle: "medium" }) : "Never";
 let licenseKey = "";
 
-/** Formats input as XXXXX-XXXXX-XXXXX-XXXXX-XXXXX (Crockford base32) while preserving caret position. */
+/** Formats unprefixed keys as XXXXX-XXXXX-XXXXX-XXXXX-XXXXX; preserves custom prefixes like MYAPP-... */
 function formatKey(raw) {
-  const clean = raw.toUpperCase().replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-Z]/g, "").slice(0, 25);
+  const upper = raw.toUpperCase();
+  const dashIdx = upper.indexOf("-");
+  if (dashIdx >= 2 && dashIdx <= 12 && dashIdx !== 5) {
+    const prefix = upper.slice(0, dashIdx).replace(/[^0-9A-Z]/g, "");
+    const rest = upper.slice(dashIdx + 1).replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-Z]/g, "").slice(0, 25);
+    return rest ? `${prefix}-${rest.replace(/(.{5})(?=.)/g, "$1-")}` : `${prefix}-`;
+  }
+  const clean = upper.replace(/O/g, "0").replace(/[IL]/g, "1").replace(/[^0-9A-Z]/g, "").slice(0, 25);
   return clean.replace(/(.{5})(?=.)/g, "$1-");
 }
 
@@ -178,13 +207,60 @@ function render(d) {
     $("m-list").append(el("p", { className: "dim", style: "padding:16px 0;margin:0", textContent: "No machines currently activated." }));
   }
   for (const a of d.activations) {
-    const sub = "Last seen " + day(a.last_seen) + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "");
+    const loc = [a.city, a.country].filter(Boolean).join(", ");
+    const sub = "Last seen " + day(a.last_seen) + (loc ? ` · ${loc}` : "") + (a.expires_at ? ` · lease ends ${new Date(a.expires_at * 1000).toLocaleTimeString()}` : "");
     $("m-list").append(el("div", { className: "machine" },
       el("div", {}, a.name || a.machine_id, el("br"), el("span", { className: "dim", textContent: sub })),
       el("button", { textContent: "Deactivate", className: "danger", onclick: () => removeMachine(a.machine_id) }),
     ));
   }
+
+  $("offline-box").hidden = d.mode !== "offline";
+  const canSubkeys = !d.is_subkey && d.max_machines > 1;
+  $("team-box").hidden = !canSubkeys;
+  if (canSubkeys) {
+    const subs = d.subkeys || [];
+    $("s-title").textContent = `Team sub-keys (${subs.length})`;
+    $("s-list").replaceChildren();
+    if (!subs.length) $("s-list").append(el("p", { className: "dim", style: "padding:14px 0;margin:0", textContent: "No team member sub-keys issued yet." }));
+    for (const s of subs) {
+      $("s-list").append(el("div", { className: "machine" },
+        el("div", {}, s.email || `Sub-key #${s.id}`, el("br"), el("span", { className: "dim", textContent: "Issued " + day(s.created_at) })),
+        el("button", { textContent: "Revoke", className: "danger", onclick: () => revokeSubkey(s.id) }),
+      ));
+    }
+  }
 }
+
+async function revokeSubkey(subkey_id) {
+  $("portal-error").textContent = "";
+  try { await post("subkeys/revoke", { key: licenseKey, subkey_id }); await load(licenseKey); }
+  catch (e) { $("portal-error").textContent = e.message; }
+}
+
+$("sub-add").onclick = async () => {
+  $("portal-error").textContent = "";
+  try {
+    const res = await post("subkeys", { key: licenseKey, email: $("sub-email").value.trim() || undefined });
+    $("sub-email").value = "";
+    $("sub-key").textContent = res.key;
+    $("sub-new").hidden = false;
+    await load(licenseKey);
+  } catch (e) { $("portal-error").textContent = e.message; }
+};
+
+$("off-dl").onclick = async () => {
+  $("portal-error").textContent = "";
+  try {
+    const machine_id = $("off-machine").value.trim();
+    if (!machine_id) { $("portal-error").textContent = "Enter a machine ID first"; return; }
+    const res = await post("offline-file", { key: licenseKey, machine_id });
+    const blob = new Blob([res.license_file], { type: "text/plain" });
+    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: res.filename });
+    a.click(); URL.revokeObjectURL(a.href);
+    await load(licenseKey);
+  } catch (e) { $("portal-error").textContent = e.message; }
+};
 
 async function load(key) {
   const d = await post("license", { key });

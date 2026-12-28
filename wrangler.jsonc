@@ -19,5 +19,9 @@
       "migrations_dir": "migrations"
     }
   ],
-  "observability": { "enabled": true }
+  "observability": { "enabled": true },
+  "triggers": {
+    // Daily free-tier Cron Trigger: purges expired rows, sends license.expiring_soon webhooks, and backs up to R2 if bound.
+    "crons": ["0 3 * * *"]
+  }
 }

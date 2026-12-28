@@ -4,19 +4,31 @@ import { html } from "hono/html";
 import Stripe from "stripe";
 import adminPage from "./admin.html";
 import { aiAdmin, mcp } from "./ai";
-import { b64url, deriveKey, hashKey, publicJwks, secretEquals, signJwt } from "./crypto";
+import { checkGeoAnomaly, edgeCachedJson, enforceRateLimit, geoFromRequest, handleScheduled, trackMetric, verifyTurnstile } from "./cf";
+import { b64url, deriveKey, hashKey, normalizePrefix, publicJwks, secretEquals, signJwt } from "./crypto";
 import { checkRateLimit, hmacHex, isSafeExternalUrl, recordEvent, sendWebhook } from "./events";
 import homePage from "./home.html";
 import demoPage from "./demo.html";
 import { openApiSpec } from "./openapi";
 import portalPage from "./portal.html";
+import { providerWebhooks } from "./providers";
 import { fulfill, handleEvent, stripeClient } from "./stripe";
+import { updatesRouter } from "./updates";
 
 export interface Env {
   DB: D1Database;
+  RELEASES_BUCKET?: R2Bucket; // Optional free-tier R2 bucket for license-gated binaries & daily backups
+  RATE_LIMITER?: { limit(opts: { key: string }): Promise<{ success: boolean }> }; // Optional native edge rate limiter
+  ANALYTICS?: AnalyticsEngineDataset; // Optional Workers Analytics Engine
   TOKEN_DAYS: string;
   STRIPE_SECRET_KEY: string;
   STRIPE_WEBHOOK_SECRET: string;
+  POLAR_WEBHOOK_SECRET?: string;
+  PADDLE_WEBHOOK_SECRET?: string;
+  LEMONSQUEEZY_WEBHOOK_SECRET?: string;
+  GUMROAD_SELLER_ID?: string;
+  GUMROAD_WEBHOOK_TOKEN?: string;
+  TURNSTILE_SECRET_KEY?: string;
   LICENSE_PRIVATE_KEY: string; // Ed25519 private key, as a JWK
   LICENSE_PREVIOUS_PUBLIC_KEYS?: string; // Optional rotated-out public keys (comma-separated x or JSON array)
   TRIAL_PRODUCTS?: string; // Optional JSON map: { "my-app": { days: 14, plan: "trial", features: ["pro"], max_machines: 1 } }
@@ -39,6 +51,7 @@ type License = {
   mode: LicenseMode; plan: string | null; features: string; quotas: string;
   lease_seconds: number | null; stale_days: number | null; evict_lru: number;
   fallback_until: number | null; key_version: number; trial_machine: string | null;
+  key_prefix: string | null; parent_id: number | null; provider: string;
 };
 type Release = {
   id: number; product: string; version: string; released_at: number;
@@ -70,10 +83,13 @@ function positiveId(raw: string | undefined): number | null {
 
 // Global security headers & payload size guard.
 app.use("*", async (c, next) => {
-  const maxBytes = c.req.path === "/webhook" ? MAX_WEBHOOK_BYTES : MAX_JSON_BYTES;
-  const cl = Number(c.req.header("content-length"));
-  if (Number.isFinite(cl) && cl > maxBytes) {
-    return fail(c, 413, "payload_too_large", "Request body is too large");
+  const isArtifactUpload = c.req.method === "PUT" && c.req.path.endsWith("/artifact");
+  if (!isArtifactUpload) {
+    const maxBytes = c.req.path.startsWith("/webhook") ? MAX_WEBHOOK_BYTES : MAX_JSON_BYTES;
+    const cl = Number(c.req.header("content-length"));
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      return fail(c, 413, "payload_too_large", "Request body is too large");
+    }
   }
   await next();
   c.header("X-Content-Type-Options", "nosniff");
@@ -279,7 +295,8 @@ app.post("/v1/demo/issue", async (c) => {
   }, 201);
 });
 
-app.get("/v1/openapi.json", (c) => c.json(openApiSpec(new URL(c.req.url).origin)));
+app.get("/v1/openapi.json", (c) =>
+  edgeCachedJson(c.req.raw, 300, async () => openApiSpec(new URL(c.req.url).origin), execCtx(c)));
 
 // ---------------------------------------------------------------- public API
 
@@ -288,7 +305,10 @@ app.use("/v1/*", async (c, next) => {
   return cors({ origin })(c, next);
 });
 
-// Lightweight D1 rate limiting on public POST endpoints.
+// Mount R2 license-gated downloads & native auto-updater feeds (Tauri, Electron, Sparkle).
+app.route("/v1", updatesRouter);
+
+// Lightweight edge/D1 rate limiting on public POST endpoints.
 app.use("/v1/*", async (c, next) => {
   if (c.req.method !== "POST") return next();
   c.header("Cache-Control", "no-store");
@@ -297,7 +317,7 @@ app.use("/v1/*", async (c, next) => {
   const limit = (c.req.path === "/v1/trial" || c.req.path === "/v1/demo/issue") ? Math.min(configured, 10)
     : c.req.path.startsWith("/v1/portal/") ? Math.min(configured, 30)
     : configured;
-  const rl = await checkRateLimit(c.env.DB, `${c.req.path}:${clientIp(c)}`, limit, 60);
+  const rl = await enforceRateLimit(c.env, `${c.req.path}:${clientIp(c)}`, limit, 60);
   c.header("X-RateLimit-Limit", String(limit));
   c.header("X-RateLimit-Remaining", String(Math.max(0, limit - rl.count)));
   c.header("X-RateLimit-Reset", String(rl.resetAt));
@@ -308,15 +328,10 @@ app.use("/v1/*", async (c, next) => {
   return next();
 });
 
-app.get("/v1/public-key", async (c) => {
-  c.header("Cache-Control", "public, max-age=300");
-  return c.json(await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS));
-});
-app.get("/.well-known/jwks.json", async (c) => {
-  c.header("Cache-Control", "public, max-age=300");
-  const { keys } = await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS);
-  return c.json({ keys });
-});
+app.get("/v1/public-key", (c) =>
+  edgeCachedJson(c.req.raw, 300, () => publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS), execCtx(c)));
+app.get("/.well-known/jwks.json", (c) =>
+  edgeCachedJson(c.req.raw, 300, async () => ({ keys: (await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS)).keys }), execCtx(c)));
 
 async function licenseRequest(c: C) {
   const body = await readBody(c);
@@ -326,8 +341,18 @@ async function licenseRequest(c: C) {
   if (!key || !machine || !product) {
     return { error: fail(c, 400, "bad_request", "key, machine_id and product are required") };
   }
-  const license = await c.env.DB.prepare("SELECT * FROM licenses WHERE key_hash = ? AND product = ?")
-    .bind(await hashKey(key), product).first<License>();
+  // Sub-keys inherit billing/suspension/plan/features/fallback from their parent team license.
+  const license = await c.env.DB.prepare(
+    `SELECT l.*,
+            CASE WHEN l.suspended = 1 OR COALESCE(p.suspended, 0) = 1 THEN 1 ELSE 0 END AS suspended,
+            CASE WHEN l.paid = 1 AND COALESCE(p.paid, 1) = 1 THEN 1 ELSE 0 END AS paid,
+            COALESCE(l.expires_at, p.expires_at) AS expires_at,
+            COALESCE(l.fallback_until, p.fallback_until) AS fallback_until,
+            COALESCE(l.plan, p.plan) AS plan,
+            CASE WHEN l.features = '[]' AND p.features IS NOT NULL THEN p.features ELSE l.features END AS features
+     FROM licenses l LEFT JOIN licenses p ON p.id = l.parent_id
+     WHERE l.key_hash = ? AND l.product = ?`,
+  ).bind(await hashKey(key), product).first<License>();
   if (!license) return { error: fail(c, 404, "invalid_key", "This license key is not valid") };
   return { license, machine, name: str(body.name) };
 }
@@ -418,23 +443,27 @@ app.post("/v1/activate", async (c) => {
   }
 
   const leaseExpiresAt = r.license.mode === "floating" ? now() + (r.license.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null;
+  const geo = geoFromRequest(c.req.raw);
 
   const seat = await c.env.DB.prepare(
-    `INSERT INTO activations (license_id, machine_id, name, expires_at)
-     SELECT l.id, ?2, ?3, ?4 FROM licenses l
+    `INSERT INTO activations (license_id, machine_id, name, expires_at, country, city, asn)
+     SELECT l.id, ?2, ?3, ?4, ?5, ?6, ?7 FROM licenses l
      WHERE l.id = ?1
-       AND ((SELECT COUNT(*) FROM activations WHERE license_id = l.id) < l.max_machines
+       AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
          OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
      ON CONFLICT (license_id, machine_id)
-       DO UPDATE SET last_seen = unixepoch(), name = COALESCE(excluded.name, name), expires_at = excluded.expires_at
+       DO UPDATE SET last_seen = unixepoch(), name = COALESCE(excluded.name, name), expires_at = excluded.expires_at,
+                     country = COALESCE(excluded.country, country), city = COALESCE(excluded.city, city), asn = COALESCE(excluded.asn, asn)
      RETURNING license_id`,
-  ).bind(r.license.id, r.machine, r.name, leaseExpiresAt).first();
+  ).bind(r.license.id, r.machine, r.name, leaseExpiresAt, geo.country, geo.city, geo.asn).first();
   if (!seat) {
     return fail(c, 409, "limit_reached", `This license is already active on ${r.license.max_machines} machine(s)`);
   }
+  trackMetric(c.env, "activate", r.license.product, geo.country);
+  await checkGeoAnomaly(c.env, r.license.id, geo, execCtx(c));
   await recordEvent(c.env, {
     licenseId: r.license.id, actor: "client", event: "license.activated",
-    details: { machine_id: r.machine, name: r.name },
+    details: { machine_id: r.machine, name: r.name, country: geo.country },
   }, execCtx(c));
   return c.json(await issueToken(c, r.license, r.machine, { fallbackOnly: state.fallbackOnly }));
 });
@@ -696,13 +725,28 @@ async function portalLicense(c: C) {
 }
 
 app.post("/v1/portal/license", async (c) => {
-  const r = await portalLicense(c);
-  if (r.error) return r.error;
-  const l = r.license;
+  const body = await readBody(c);
+  if (!(await verifyTurnstile(c.env, str(body.turnstile_token, 2000), clientIp(c)))) {
+    return fail(c, 403, "turnstile_failed", "Human verification failed");
+  }
+  const key = str(body.key);
+  if (!key) return fail(c, 400, "bad_request", "key is required");
+  const l = await c.env.DB.prepare(
+    `SELECT l.*,
+            CASE WHEN l.suspended = 1 OR COALESCE(p.suspended, 0) = 1 THEN 1 ELSE 0 END AS suspended,
+            CASE WHEN l.paid = 1 AND COALESCE(p.paid, 1) = 1 THEN 1 ELSE 0 END AS paid,
+            COALESCE(l.expires_at, p.expires_at) AS expires_at,
+            COALESCE(l.fallback_until, p.fallback_until) AS fallback_until,
+            COALESCE(l.plan, p.plan) AS plan
+     FROM licenses l LEFT JOIN licenses p ON p.id = l.parent_id
+     WHERE l.key_hash = ?`,
+  ).bind(await hashKey(key)).first<License>();
+  if (!l) return fail(c, 404, "invalid_key", "This license key is not valid");
   await cleanupActivations(c.env.DB, l);
-  const { results } = await c.env.DB.prepare(
-    "SELECT machine_id, name, created_at, last_seen, expires_at FROM activations WHERE license_id = ? ORDER BY last_seen DESC",
-  ).bind(l.id).all();
+  const [actRes, subRes] = await c.env.DB.batch([
+    c.env.DB.prepare("SELECT machine_id, name, country, city, created_at, last_seen, expires_at FROM activations WHERE license_id = ? ORDER BY last_seen DESC").bind(l.id),
+    c.env.DB.prepare("SELECT id, email, notes, created_at FROM licenses WHERE parent_id = ? ORDER BY id DESC").bind(l.id),
+  ]);
   const expired = Boolean(l.expires_at && l.expires_at <= now());
   const status = l.suspended ? "suspended"
     : (!l.paid || expired) ? (l.fallback_until ? "fallback" : (!l.paid ? "not_paid" : "expired"))
@@ -718,7 +762,99 @@ app.post("/v1/portal/license", async (c) => {
     fallback_until: l.fallback_until,
     lease_seconds: l.lease_seconds,
     has_billing_portal: Boolean(l.stripe_customer),
-    activations: results,
+    is_subkey: Boolean(l.parent_id),
+    activations: actRes.results,
+    subkeys: subRes.results,
+  });
+});
+
+// Self-serve team sub-keys: issue a 1-seat member sub-key under a multi-seat parent license.
+app.post("/v1/portal/subkeys", async (c) => {
+  const body = await readBody(c);
+  const key = str(body.key);
+  if (!key) return fail(c, 400, "bad_request", "key is required");
+  const parent = await c.env.DB.prepare("SELECT * FROM licenses WHERE key_hash = ?").bind(await hashKey(key)).first<License>();
+  if (!parent) return fail(c, 404, "invalid_key", "This license key is not valid");
+  if (parent.parent_id) return fail(c, 403, "subkey_forbidden", "Sub-keys cannot issue further sub-keys");
+  const state = accessState(c, parent);
+  if ("error" in state) return state.error;
+
+  await cleanupActivations(c.env.DB, parent);
+  const used = await c.env.DB.prepare(
+    "SELECT (SELECT COUNT(*) FROM activations WHERE license_id = ?1) + (SELECT COUNT(*) FROM licenses WHERE parent_id = ?1) AS n",
+  ).bind(parent.id).first<{ n: number }>();
+  if ((used?.n ?? 0) >= parent.max_machines) {
+    return fail(c, 409, "limit_reached", `All ${parent.max_machines} seat(s) are already allocated`);
+  }
+
+  const email = str(body.email);
+  const label = str(body.name, 200) ?? "";
+  const sourceId = `subkey:${parent.id}:${crypto.randomUUID()}`;
+  const subKey = await deriveKey(c.env.KEY_SECRET, sourceId, 1, parent.key_prefix);
+  const created = await c.env.DB.prepare(
+    `INSERT INTO licenses (key_hash, source_id, product, email, max_machines, mode, plan, features, quotas,
+                           lease_seconds, stale_days, evict_lru, key_prefix, parent_id, provider, notes)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+  ).bind(
+    await hashKey(subKey), sourceId, parent.product, email, parent.mode, parent.plan, parent.features, parent.quotas,
+    parent.lease_seconds, parent.stale_days, parent.evict_lru, parent.key_prefix, parent.id, parent.provider, label,
+  ).first<{ id: number }>();
+
+  await recordEvent(c.env, {
+    licenseId: parent.id, actor: "customer", event: "license.subkey_created",
+    details: { subkey_id: created!.id, email },
+  }, execCtx(c));
+  return c.json({ id: created!.id, key: subKey, email, notes: label }, 201);
+});
+
+app.post("/v1/portal/subkeys/revoke", async (c) => {
+  const body = await readBody(c);
+  const key = str(body.key);
+  const subkeyId = Number(body.subkey_id);
+  if (!key || !Number.isSafeInteger(subkeyId) || subkeyId <= 0) {
+    return fail(c, 400, "bad_request", "key and subkey_id are required");
+  }
+  const parent = await c.env.DB.prepare("SELECT id FROM licenses WHERE key_hash = ?").bind(await hashKey(key)).first<{ id: number }>();
+  if (!parent) return fail(c, 404, "invalid_key", "This license key is not valid");
+  const res = await c.env.DB.prepare("DELETE FROM licenses WHERE id = ? AND parent_id = ?").bind(subkeyId, parent.id).run();
+  if (!res.meta.changes) return fail(c, 404, "not_found", "No such sub-key under this license");
+  await recordEvent(c.env, {
+    licenseId: parent.id, actor: "customer", event: "license.subkey_revoked",
+    details: { subkey_id: subkeyId },
+  }, execCtx(c));
+  return c.json({ ok: true });
+});
+
+// Self-serve air-gapped .lic file generation from /portal for offline-mode licenses.
+app.post("/v1/portal/offline-file", async (c) => {
+  const body = await readBody(c);
+  const key = str(body.key);
+  const machine = str(body.machine_id);
+  if (!key || !machine) return fail(c, 400, "bad_request", "key and machine_id are required");
+  const license = await c.env.DB.prepare("SELECT * FROM licenses WHERE key_hash = ?").bind(await hashKey(key)).first<License>();
+  if (!license) return fail(c, 404, "invalid_key", "This license key is not valid");
+  if (license.mode !== "offline") return fail(c, 403, "not_offline_license", "Self-serve .lic files are only enabled for offline licenses");
+  const state = accessState(c, license);
+  if ("error" in state) return state.error;
+
+  const seat = await c.env.DB.prepare(
+    `INSERT INTO activations (license_id, machine_id, name)
+     SELECT l.id, ?2, ?3 FROM licenses l
+     WHERE l.id = ?1
+       AND ((SELECT COUNT(*) FROM activations WHERE license_id = l.id) < l.max_machines
+         OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
+     ON CONFLICT (license_id, machine_id) DO UPDATE SET last_seen = unixepoch()
+     RETURNING license_id`,
+  ).bind(license.id, machine, str(body.name) ?? "Offline machine").first();
+  if (!seat) return fail(c, 409, "limit_reached", `This license is already active on ${license.max_machines} machine(s)`);
+
+  const issued = await issueToken(c, license, machine, { offline: true, fallbackOnly: state.fallbackOnly });
+  const safeProduct = license.product.replace(/[^a-zA-Z0-9._-]/g, "_");
+  return c.json({
+    license_file: issued.token,
+    filename: `${safeProduct}-${machine.replace(/[^a-zA-Z0-9._-]/g, "_")}.lic`,
+    machine_id: machine,
+    expires_at: issued.expires_at,
   });
 });
 
@@ -756,7 +892,9 @@ app.post("/v1/portal/billing", async (c) => {
   return c.json({ url: session.url });
 });
 
-// -------------------------------------------------------------------- Stripe
+// -------------------------------------------------------------------- Billing Webhooks
+
+app.route("/webhook", providerWebhooks);
 
 app.post("/webhook", async (c) => {
   let event: Stripe.Event;
@@ -843,7 +981,7 @@ app.use("/:slug/admin/api/*", async (c, next) => {
 app.route("/:slug/admin/api/ai", aiAdmin);
 
 const COLUMNS = `l.id, l.product, l.email, l.stripe_customer, l.stripe_subscription, l.suspended, l.paid,
-  l.max_machines, l.expires_at, l.notes, l.created_at,
+  l.max_machines, l.expires_at, l.notes, l.created_at, l.provider, l.key_prefix, l.parent_id,
   l.mode, l.plan, l.features, l.quotas, l.lease_seconds, l.stale_days, l.evict_lru, l.fallback_until, l.key_version,
   (SELECT COUNT(*) FROM activations a WHERE a.license_id = l.id AND (a.expires_at IS NULL OR a.expires_at > unixepoch())) AS machines`;
 
@@ -977,6 +1115,12 @@ function adminFields(b: Record<string, unknown>) {
     }
     set.fallback_until = b.fallback_until as number | null;
   }
+  if ("key_prefix" in b) {
+    if (b.key_prefix !== null && typeof b.key_prefix !== "string") {
+      return "key_prefix must be 2–12 alphanumeric characters or null";
+    }
+    set.key_prefix = normalizePrefix(b.key_prefix as string | null);
+  }
   return set;
 }
 
@@ -988,8 +1132,8 @@ app.post("/:slug/admin/api/licenses", async (c) => {
   if (typeof fields === "string") return fail(c, 400, "bad_request", fields);
   if (fields.mode === "floating" && !("lease_seconds" in fields)) fields.lease_seconds = DEFAULT_LEASE_SECONDS;
   const sourceId = `manual:${crypto.randomUUID()}`;
-  const key = await deriveKey(c.env.KEY_SECRET, sourceId);
-  const row = { ...fields, key_hash: await hashKey(key), source_id: sourceId, product, email: str(body.email) };
+  const key = await deriveKey(c.env.KEY_SECRET, sourceId, 1, (fields.key_prefix as string | null) ?? null);
+  const row = { ...fields, key_hash: await hashKey(key), source_id: sourceId, product, email: str(body.email), provider: "manual" };
   const names = Object.keys(row);
   const created = await c.env.DB.prepare(
     `INSERT INTO licenses (${names.join(", ")}) VALUES (${names.map(() => "?").join(", ")}) RETURNING id`,
@@ -1016,8 +1160,8 @@ app.post("/:slug/admin/api/licenses/bulk", async (c) => {
   const prepared: { key: string; stmt: D1PreparedStatement }[] = [];
   for (let i = 0; i < count; i++) {
     const sourceId = `bulk:${crypto.randomUUID()}`;
-    const key = await deriveKey(c.env.KEY_SECRET, sourceId);
-    const row = { ...fields, key_hash: await hashKey(key), source_id: sourceId, product };
+    const key = await deriveKey(c.env.KEY_SECRET, sourceId, 1, (fields.key_prefix as string | null) ?? null);
+    const row = { ...fields, key_hash: await hashKey(key), source_id: sourceId, product, provider: "manual" };
     const names = Object.keys(row);
     prepared.push({
       key,
@@ -1038,11 +1182,11 @@ app.post("/:slug/admin/api/licenses/bulk", async (c) => {
 app.get("/:slug/admin/api/licenses/:id", async (c) => {
   const id = Number(c.req.param("id"));
   const license = await c.env.DB.prepare(`SELECT ${COLUMNS}, l.source_id FROM licenses l WHERE l.id = ?`)
-    .bind(id).first<Record<string, unknown> & { source_id: string; key_version: number; stale_days: number | null }>();
+    .bind(id).first<Record<string, unknown> & { source_id: string; key_version: number; key_prefix: string | null; stale_days: number | null }>();
   if (!license) return fail(c, 404, "not_found", "No such license");
   await cleanupActivations(c.env.DB, { id, stale_days: license.stale_days });
   const [activations, usage, audit] = await c.env.DB.batch<Record<string, unknown>>([
-    c.env.DB.prepare("SELECT machine_id, name, created_at, last_seen, expires_at FROM activations WHERE license_id = ? ORDER BY last_seen DESC").bind(id),
+    c.env.DB.prepare("SELECT machine_id, name, country, city, created_at, last_seen, expires_at FROM activations WHERE license_id = ? ORDER BY last_seen DESC").bind(id),
     c.env.DB.prepare("SELECT metric, period, used, updated_at FROM license_usage WHERE license_id = ? ORDER BY metric, period DESC").bind(id),
     c.env.DB.prepare("SELECT id, actor, event, details, created_at FROM audit_logs WHERE license_id = ? ORDER BY id DESC LIMIT 20").bind(id),
   ]);
@@ -1050,7 +1194,7 @@ app.get("/:slug/admin/api/licenses/:id", async (c) => {
   return c.json({
     ...formatAdminLicense(rest),
     machines: activations.results.length,
-    key: await deriveKey(c.env.KEY_SECRET, source_id, license.key_version),
+    key: await deriveKey(c.env.KEY_SECRET, source_id, license.key_version, license.key_prefix),
     activations: activations.results,
     usage: usage.results,
     audit: audit.results.map((r: Record<string, unknown>) => ({ ...r, details: JSON.parse(r.details as string) })),
@@ -1078,12 +1222,12 @@ app.post("/:slug/admin/api/licenses/:id/rotate-key", async (c) => {
   const id = Number(c.req.param("id"));
   const body = await readBody(c);
   const clearActivations = body.clear_activations === true;
-  const license = await c.env.DB.prepare("SELECT id, source_id, key_version FROM licenses WHERE id = ?")
-    .bind(id).first<{ id: number; source_id: string; key_version: number }>();
+  const license = await c.env.DB.prepare("SELECT id, source_id, key_version, key_prefix FROM licenses WHERE id = ?")
+    .bind(id).first<{ id: number; source_id: string; key_version: number; key_prefix: string | null }>();
   if (!license) return fail(c, 404, "not_found", "No such license");
 
   const nextVersion = license.key_version + 1;
-  const key = await deriveKey(c.env.KEY_SECRET, license.source_id, nextVersion);
+  const key = await deriveKey(c.env.KEY_SECRET, license.source_id, nextVersion, license.key_prefix);
   const stmts: D1PreparedStatement[] = [
     c.env.DB.prepare("UPDATE licenses SET key_version = ?, key_hash = ? WHERE id = ?")
       .bind(nextVersion, await hashKey(key), id),
@@ -1216,7 +1360,7 @@ app.post("/:slug/admin/api/webhooks/:id/test", async (c) => {
 app.get("/:slug/admin/api/releases", async (c) => {
   const product = (c.req.query("product") ?? "").trim();
   const { results } = await c.env.DB.prepare(
-    "SELECT id, product, version, released_at, download_url, notes, required_plan, created_at FROM releases WHERE (?1 = '' OR product = ?1) ORDER BY released_at DESC, id DESC LIMIT 100",
+    "SELECT id, product, version, released_at, download_url, notes, required_plan, r2_key, platform, signature, sha256, file_size, created_at FROM releases WHERE (?1 = '' OR product = ?1) ORDER BY released_at DESC, id DESC LIMIT 100",
   ).bind(product).all<Release>();
   return c.json({ releases: results });
 });
@@ -1233,18 +1377,50 @@ app.post("/:slug/admin/api/releases", async (c) => {
   }
   const notes = typeof body.notes === "string" ? body.notes.slice(0, 4000) : "";
   const requiredPlan = str(body.required_plan, 100);
+  const platform = str(body.platform, 64);
+  const signature = str(body.signature, 1000);
+  const sha256Hex = str(body.sha256, 128);
+  const fileSize = Number.isInteger(body.file_size) && (body.file_size as number) >= 0 ? (body.file_size as number) : null;
   try {
     const row = await c.env.DB.prepare(
-      "INSERT INTO releases (product, version, released_at, download_url, notes, required_plan) VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
-    ).bind(product, version, releasedAt, downloadUrl, notes, requiredPlan).first<{ id: number }>();
+      "INSERT INTO releases (product, version, released_at, download_url, notes, required_plan, platform, signature, sha256, file_size) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    ).bind(product, version, releasedAt, downloadUrl, notes, requiredPlan, platform, signature, sha256Hex, fileSize).first<{ id: number }>();
     return c.json({ id: row!.id, product, version, released_at: releasedAt }, 201);
   } catch {
     return fail(c, 409, "duplicate_release", "That product version already exists");
   }
 });
 
+// Upload release binary to Cloudflare R2 (0 egress fees) for license-gated downloads.
+app.put("/:slug/admin/api/releases/:id/artifact", async (c) => {
+  if (!c.env.RELEASES_BUCKET) {
+    return fail(c, 400, "r2_not_configured", "Bind a free Cloudflare R2 bucket as RELEASES_BUCKET in wrangler.jsonc to host artifacts");
+  }
+  const id = positiveId(c.req.param("id"));
+  if (!id) return fail(c, 400, "bad_request", "Invalid release id");
+  const rel = await c.env.DB.prepare("SELECT id, product, version FROM releases WHERE id = ?").bind(id).first<{ id: number; product: string; version: string }>();
+  if (!rel) return fail(c, 404, "not_found", "No such release");
+
+  const filename = (c.req.query("filename") ?? `${rel.product}-${rel.version}.bin`).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const r2Key = `releases/${rel.product}/${rel.version}/${filename}`;
+  const bytes = await c.req.arrayBuffer();
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const sha256Hex = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+  await c.env.RELEASES_BUCKET.put(r2Key, bytes, {
+    httpMetadata: { contentType: c.req.header("content-type") || "application/octet-stream" },
+  });
+  await c.env.DB.prepare("UPDATE releases SET r2_key = ?, sha256 = ?, file_size = ? WHERE id = ?")
+    .bind(r2Key, sha256Hex, bytes.byteLength, id).run();
+  return c.json({ ok: true, r2_key: r2Key, sha256: sha256Hex, file_size: bytes.byteLength });
+});
+
 app.delete("/:slug/admin/api/releases/:id", async (c) => {
-  await c.env.DB.prepare("DELETE FROM releases WHERE id = ?").bind(Number(c.req.param("id"))).run();
+  const id = positiveId(c.req.param("id"));
+  if (!id) return fail(c, 400, "bad_request", "Invalid release id");
+  const rel = await c.env.DB.prepare("SELECT r2_key FROM releases WHERE id = ?").bind(id).first<{ r2_key: string | null }>();
+  if (rel?.r2_key && c.env.RELEASES_BUCKET) await c.env.RELEASES_BUCKET.delete(rel.r2_key);
+  await c.env.DB.prepare("DELETE FROM releases WHERE id = ?").bind(id).run();
   return c.json({ ok: true });
 });
 
@@ -1261,4 +1437,9 @@ app.onError((err, c) => {
   return c.json({ error: "server_error", message: "Something went wrong" }, 500);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext) {
+    ctx.waitUntil(handleScheduled(env));
+  },
+};

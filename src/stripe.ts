@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { deriveKey, hashKey } from "./crypto";
+import { deriveKey, hashKey, normalizePrefix } from "./crypto";
 import { recordEvent } from "./events";
 import type { Env } from "./index";
 
@@ -45,6 +45,7 @@ function readLicenseConfig(price: Stripe.Price, product: Stripe.Product, quantit
   if (!VALID_MODES.has(mode)) throw new Error(`Bad license_mode metadata on ${product.id}`);
 
   const plan = meta("license_plan")?.trim() || null;
+  const keyPrefix = normalizePrefix(meta("key_prefix"));
   const features = parseFeatures(meta("license_features"));
   let quotas = "{}";
   const rawQuotas = meta("license_quotas");
@@ -72,6 +73,7 @@ function readLicenseConfig(price: Stripe.Price, product: Stripe.Product, quantit
     slug,
     mode,
     plan,
+    keyPrefix,
     features: JSON.stringify(features),
     quotas,
     maxMachines: perUnit * Math.max(1, quantity),
@@ -130,17 +132,17 @@ export async function fulfill(env: Env, sessionId: string): Promise<IssuedKey[] 
     if (!cfg) continue; // not something we license
 
     const sourceId = `${sessionId}:${item.price.id}`;
-    const key = await deriveKey(env.KEY_SECRET, sourceId);
+    const key = await deriveKey(env.KEY_SECRET, sourceId, 1, cfg.keyPrefix);
     const inserted = await env.DB.prepare(
       `INSERT INTO licenses (key_hash, source_id, product, email, stripe_customer, stripe_subscription,
                              stripe_payment_intent, paid, max_machines, mode, plan, features, quotas,
-                             lease_seconds, stale_days, evict_lru, fallback_until)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source_id) DO NOTHING RETURNING id`,
+                             lease_seconds, stale_days, evict_lru, fallback_until, key_prefix, provider)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stripe') ON CONFLICT (source_id) DO NOTHING RETURNING id`,
     )
       .bind(
         await hashKey(key), sourceId, cfg.slug, session.customer_details?.email ?? null, idOf(session.customer),
         idOf(session.subscription), idOf(pi), paid ? 1 : 0, cfg.maxMachines, cfg.mode, cfg.plan, cfg.features, cfg.quotas,
-        cfg.leaseSeconds, cfg.staleDays, cfg.evictLru, paid && earnsFallback ? cfg.fallbackUntil : null,
+        cfg.leaseSeconds, cfg.staleDays, cfg.evictLru, paid && earnsFallback ? cfg.fallbackUntil : null, cfg.keyPrefix,
       )
       .first<{ id: number }>();
     if (inserted) {

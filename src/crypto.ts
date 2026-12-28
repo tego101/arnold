@@ -29,14 +29,23 @@ export async function secretEquals(a: string, b: string): Promise<boolean> {
   return diff === 0;
 }
 
-/** Same source + version, same key: we can show a key again without ever storing it. */
-export async function deriveKey(secret: string, sourceId: string, keyVersion = 1) {
+/** Sanitizes an optional per-product key prefix (2–12 uppercase A-Z0-9 chars). */
+export function normalizePrefix(prefix?: string | null): string | null {
+  if (!prefix) return null;
+  const clean = prefix.trim().toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 12);
+  return clean.length >= 2 ? clean : null;
+}
+
+/** Same source + version (+ optional prefix), same key: we can show a key again without ever storing it. */
+export async function deriveKey(secret: string, sourceId: string, keyVersion = 1, prefix?: string | null) {
   const material = keyVersion > 1 ? `${sourceId}:v${keyVersion}` : sourceId;
   const k = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k, enc.encode(material)));
   // 25 characters x 5 bits = 125 bits, far too many to guess.
   const chars = [...mac.slice(0, 25)].map((b) => ALPHABET[b & 31]).join("");
-  return chars.match(/.{5}/g)!.join("-");
+  const core = chars.match(/.{5}/g)!.join("-");
+  const cleanPrefix = normalizePrefix(prefix);
+  return cleanPrefix ? `${cleanPrefix}-${core}` : core;
 }
 
 /** Accept keys typed in lower case, without dashes, or with O/I/L for 0/1. */
