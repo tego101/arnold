@@ -21,6 +21,7 @@ Add metadata to each Stripe product you want licensed. Products without `license
 | Key | Example | Meaning |
 |---|---|---|
 | `license_product` | `my-app` | The product name your app sends |
+| `key_prefix` | `MYAPP` | Optional 2–12 char uppercase prefix (e.g. `MYAPP-XXXXX-...`) |
 | `max_machines` | `3` | Machines per unit bought. Default `3` |
 | `license_mode` | `floating` | `node_locked` (default), `floating`, `trial`, or `offline` |
 | `license_plan` | `pro` | Optional plan/tier name signed into the JWT |
@@ -62,3 +63,16 @@ Your app starts a trial with `POST /v1/trial`, one per machine. The app picks it
 - Anyone with a license key can open its page on `/portal`, free up its machines and reach the Stripe billing page. Keep that in mind when a whole team shares a key.
 - A full refund ends a one-time license and revokes perpetual fallback. A partial refund doesn't.
 - No email service is required: customers get their key on `/success` and manage machines or billing at `/portal`.
+
+## Other billing providers
+
+Arnold also accepts signed webhooks from Merchant-of-Record and indie billing providers. Put the provider's secret in `.prod.vars` and run `npm run secrets`:
+
+| Provider | Webhook URL | Secret env var(s) |
+|---|---|---|
+| **Polar.sh** | `https://licenses.example.com/webhook/polar` | `POLAR_WEBHOOK_SECRET` |
+| **Paddle** | `https://licenses.example.com/webhook/paddle` | `PADDLE_WEBHOOK_SECRET` |
+| **Lemon Squeezy** | `https://licenses.example.com/webhook/lemonsqueezy` | `LEMONSQUEEZY_WEBHOOK_SECRET` |
+| **Gumroad** | `https://licenses.example.com/webhook/gumroad` | `GUMROAD_SELLER_ID`, optional `GUMROAD_WEBHOOK_TOKEN` |
+
+Pass `license_product` (and optionally `license_plan`, `license_features`, `max_machines`, `key_prefix`) in the provider's product/price metadata or `custom_data`. Refunds and subscription cancellations automatically revoke the license.

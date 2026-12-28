@@ -6,7 +6,7 @@ Every Arnold also serves an OpenAPI 3.1 description of its public API at `/v1/op
 
 Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 
-| Endpoint | Body | Returns |
+| Endpoint | Body / Auth | Returns |
 |---|---|---|
 | `POST /v1/activate` | `key`, `product`, `machine_id`, optional `name` | `token`, `expires_at`, `mode`, `plan`, `features`, `fallback_until` |
 | `POST /v1/refresh` / `/v1/heartbeat` | `key`, `product`, `machine_id` | Fresh `token`, `expires_at`, and claims metadata |
@@ -15,16 +15,33 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `POST /v1/usage` | `key`, `product`, `metric`, optional `amount`, `check_only` | `metric`, `period`, `used`, `limit`, `remaining` |
 | `GET /v1/releases/:product/latest` | | Latest release metadata (`version`, `released_at`, `notes`) |
 | `POST /v1/releases/check` | `key`, `product`, optional `current_version` | `latest`, `eligible_latest`, `update_available`, `fallback_until` |
+| `POST /v1/releases/download` | `key`, `product`, optional `version`, `platform` | Streams binary from R2 if hosted there, or returns `download_url`, `sha256`, `signature` |
+| `GET /v1/updates/tauri/:product/:target/:current_version` | Optional `Bearer <key>` or `?key=` | Tauri updater JSON (`204` if up to date) |
+| `GET /v1/updates/electron/:product/latest.yml` | Optional `Bearer <key>` or `?key=` | Electron updater YAML manifest |
+| `GET /v1/updates/sparkle/:product/appcast.xml` | Optional `Bearer <key>` or `?key=` | macOS Sparkle RSS/XML appcast |
 | `POST /v1/checkout` | `price_id` | `url` of the Stripe payment page |
-| `GET /v1/public-key` | | Active Ed25519 public key (JWK with `kid`) plus `keys` array |
-| `GET /.well-known/jwks.json` | | Standard JWKS (`{ keys: [...] }`) for Ed25519 key rotation |
-| `GET /v1/openapi.json` | | OpenAPI 3.1 specification |
+| `GET /v1/public-key` | | Active Ed25519 public key (JWK with `kid`) plus `keys` array (edge-cached) |
+| `GET /.well-known/jwks.json` | | Standard JWKS (`{ keys: [...] }`) for Ed25519 key rotation (edge-cached) |
+| `GET /v1/openapi.json` | | OpenAPI 3.1 specification (edge-cached) |
 | `GET /` & `GET /portal` | | Landing page & self-service customer portal UI |
-| `POST /v1/portal/license` | `key` | License status, features, active machines, billing availability |
+| `POST /v1/portal/license` | `key`, optional `turnstile_token` | License status, features, active machines (with geo), team sub-keys, billing flag |
 | `POST /v1/portal/deactivate` | `key`, `machine_id` | `ok` |
-| `POST /v1/portal/billing` | `key`, optional `return_url` | `url` of the Stripe Customer Billing Portal |
+| `POST /v1/portal/billing` | `key` | `url` of the Stripe Customer Billing Portal |
+| `POST /v1/portal/subkeys` | `key`, optional `email`, `name` | Issues a 1-seat team member sub-key (`id`, `key`) |
+| `POST /v1/portal/subkeys/revoke` | `key`, `subkey_id` | Revokes a member sub-key (`ok`) |
+| `POST /v1/portal/offline-file` | `key`, `machine_id` | Generates a signed machine-bound `.lic` file for `offline`-mode licenses |
 
-Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`.
+Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `turnstile_failed`.
+
+## Billing webhooks
+
+| Endpoint | Provider | Verification |
+|---|---|---|
+| `POST /webhook` | Stripe | `Stripe-Signature` (`STRIPE_WEBHOOK_SECRET`) |
+| `POST /webhook/polar` | Polar.sh | Standard Webhooks HMAC-SHA256 (`POLAR_WEBHOOK_SECRET`) |
+| `POST /webhook/paddle` | Paddle | `Paddle-Signature` HMAC-SHA256 (`PADDLE_WEBHOOK_SECRET`) |
+| `POST /webhook/lemonsqueezy` | Lemon Squeezy | `X-Signature` HMAC-SHA256 (`LEMONSQUEEZY_WEBHOOK_SECRET`) |
+| `POST /webhook/gumroad` | Gumroad | `seller_id` (`GUMROAD_SELLER_ID`) + optional `GUMROAD_WEBHOOK_TOKEN` |
 
 ## Admin API
 
@@ -34,13 +51,20 @@ Send `Authorization: Bearer <ADMIN_TOKEN>`. Paths start with `/<ADMIN_PATH>`.
 |---|---|
 | `GET /admin/api/licenses?q=&mode=&before=` | Search by email, product, plan, Stripe customer or full key; filter by mode |
 | `GET /admin/api/licenses/export.csv` | Export filtered licenses as CSV |
-| `POST /admin/api/licenses` | Create one: `product`, optional `email`, `mode`, `plan`, `features`, `quotas`, `max_machines`, `lease_seconds`, `stale_days`, `evict_lru`, `expires_at`, `fallback_until`, `notes` |
+| `POST /admin/api/licenses` | Create one: `product`, optional `email`, `mode`, `plan`, `key_prefix`, `features`, `quotas`, `max_machines`, `lease_seconds`, `stale_days`, `evict_lru`, `expires_at`, `fallback_until`, `notes` |
 | `POST /admin/api/licenses/bulk` | Batch-generate 1–200 license keys |
-| `GET /admin/api/licenses/:id` | Details, key, active machines, metered usage, and recent audit log |
+| `GET /admin/api/licenses/:id` | Details, key, active machines (with geo), metered usage, and recent audit log |
 | `PATCH /admin/api/licenses/:id` | Edit licensing settings, entitlements, quotas, expiry, suspension, notes |
 | `POST /admin/api/licenses/:id/rotate-key` | Rotate the license key (`clear_activations?: boolean`) |
 | `POST /admin/api/licenses/:id/offline-file` | Generate a signed `.lic` token (`machine_id?`, `expires_at?`) |
 | `DELETE /admin/api/licenses/:id/activations?machine_id=` | Free up a seat |
 | `GET /admin/api/audit?license_id=&before=` | Global or per-license audit log |
 | `GET/POST/PATCH/DELETE /admin/api/webhooks` | Manage HMAC-SHA256 outbound webhooks (+ `POST /:id/test`) |
-| `GET/POST/DELETE /admin/api/releases` | Manage product releases and plan/fallback version gating |
+| `GET/POST/DELETE /admin/api/releases` | Manage product releases (`platform`, `signature`, `sha256`, `required_plan`, `download_url`) |
+| `PUT /admin/api/releases/:id/artifact?filename=` | Upload a release binary to Cloudflare R2 (`RELEASES_BUCKET`) for license-gated downloads |
+
+## Outbound webhooks
+
+Arnold signs every outbound webhook delivery with HMAC-SHA256 in `X-Arnold-Signature: t=<unix>,v1=<hex>` over `<unix>.<raw_body>`.
+
+Events include: `license.created`, `license.bulk_created`, `license.updated`, `license.activated`, `license.deactivated`, `license.suspended`, `license.unsuspended`, `license.key_rotated`, `license.trial_started`, `license.subkey_created`, `license.subkey_revoked`, `license.subscription_synced`, `license.refunded`, `license.disputed`, `license.dispute_won`, `license.dispute_lost`, `license.expiring_soon` (fired by Cron at 7 days & 1 day), `license.anomaly_detected` (4+ distinct countries in 24h), and `webhook.test`.

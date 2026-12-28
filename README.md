@@ -15,7 +15,7 @@ Stripe handles the payments. Arnold handles the keys.
 [![License: MIT](https://img.shields.io/badge/license-MIT-0a5c40.svg)](LICENSE)
 [![Live Demo](https://img.shields.io/badge/demo-arnold.tego.dev-111210.svg)](https://arnold.tego.dev/demo)
 
-[**Live Demo**](https://arnold.tego.dev/demo) · [Quick start](#quick-start) · [Add it to your app](#add-it-to-your-app) · [Use it from Claude](#manage-it-from-an-ai-app) · [API](docs/api.md) · [Stripe](docs/stripe.md)
+[**Live Demo**](https://arnold.tego.dev/demo) · [Quick start](#quick-start) · [Add it to your app](#add-it-to-your-app) · [Use it from Claude](#manage-it-from-an-ai-app) · [API](docs/api.md) · [Billing](docs/stripe.md) · [Branding](docs/branding.md) · [Cloudflare](docs/cloudflare.md)
 
 </div>
 
@@ -50,16 +50,27 @@ You need [Node 22+](https://nodejs.org) and a [Cloudflare](https://dash.cloudfla
 git clone https://github.com/tego101/arnold.git
 cd arnold
 npm install
-npx wrangler login
-npm run setup -- licenses.example.com
+npm run setup
 ```
 
-Use a domain that's on your Cloudflare account, or leave it out to get a free `workers.dev` address. Setup creates the database and signing keys, deploys Arnold, and prints your private admin address.
+Setup is a short wizard. It logs you in to Cloudflare, then asks for your name, web address, home page, color and logo. Nothing is created until you confirm. Then it makes the database and signing keys, deploys, and prints your private admin address, which has 6 random characters in it.
+
+You can use a domain that's on your Cloudflare account or get a free `workers.dev` address. To skip the questions, run `npm run setup -- licenses.example.com --name "Your Company"`.
 
 > [!IMPORTANT]
 > Back up `.prod.vars` in a password manager. If you lose `LICENSE_PRIVATE_KEY`, every app you shipped needs a new public key. If you lose `KEY_SECRET`, you can't show customers their keys again.
 
 You can create licenses by hand right away. To sell them, [connect Stripe](docs/stripe.md).
+
+## Make it yours
+
+Your server doesn't show Arnold's landing page. Visitors go straight to the customer portal, with your name on it.
+
+- **Name, logo and color:** set them once, and they apply to every page your customers see.
+- **Home page:** use your own landing page, redirect to your site, or turn it off.
+- **API only:** switch off the customer portal too, and keep just the API and the admin page.
+
+Your changes live outside Git, so updates never overwrite them. See [docs/branding.md](docs/branding.md).
 
 ## Add it to your app
 
@@ -114,7 +125,11 @@ Approval happens inside Arnold, so an AI app set to auto-approve can't skip it. 
 
 ![The customer portal, showing a Pro license, its features and two active machines](docs/images/portal.png)
 
-Customers sign in with their license key. Anyone who has the key can free up its machines and open the Stripe billing page, so keep that in mind when a whole team shares one.
+Customers sign in with their license key to view entitlements, see activation locations, free up old machines, download self-serve offline `.lic` files, or open the Stripe billing portal. For multi-seat team licenses, the owner can issue and revoke individual 1-seat member sub-keys right in `/portal` instead of sharing one master key across the team.
+
+## Cloudflare free-tier extras
+
+Out of the box, Arnold uses a daily Cron trigger (cleanup + `license.expiring_soon` webhooks), free `request.cf` geo/anomaly detection, and edge caching. You can also bind optional free-tier **Cloudflare R2** (for $0-egress license-gated binary downloads & nightly backups), native **Rate Limiting**, **Analytics Engine**, and **Turnstile** — see [docs/cloudflare.md](docs/cloudflare.md).
 
 ## How it works
 
@@ -138,7 +153,7 @@ No client-side check can stop someone who is willing to modify your app. Arnold 
 git pull && npm install && npm run db:migrate && npm run deploy
 ```
 
-Your settings live in `deploy.json` and `.prod.vars`. Git ignores both, so updating never touches them.
+Your settings live in `deploy.json`, `.prod.vars` and `branding/`. Git ignores all three, so updating never touches them.
 
 ## Develop
 
