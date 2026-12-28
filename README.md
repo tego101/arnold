@@ -103,8 +103,12 @@ if (hasFeature(license, "export")) enableExport();
 
 Then keep the token fresh:
 
-- **Per machine:** call `refresh` about once a day and save the new token.
-- **Floating seats:** call `heartbeat` before the lease runs out (15 minutes by default) and `release` when the app closes.
+- **Per machine:** call `refresh` about once a day and save the new token. On `409 limit_reached`, the response includes `active_machines` so your app can pass `replace_machine_id` to swap out an old machine in one click.
+- **Floating & burst seats:** call `heartbeat` before the lease runs out (15 minutes by default) and `release` when the app closes. Pass `burst: true` on `activate` to claim a 5-minute ephemeral burst seat for parallel AI agents or CI jobs.
+- **Active-Days time-bank:** set `active_days_total` on a license to deduct 1 day only on UTC dates the app is actually opened.
+- **Device-Flow (no key typing):** call `startDeviceFlow` → show the short code and `/device` link → poll `pollDeviceFlow` until the user approves it on their phone or browser.
+- **Zero-phone-home revocations:** fetch the anonymous list at `/v1/revocations` and check `isRevoked(license, list)` offline without sending user or machine data.
+- **Monetize your own MCP server:** wrap any MCP tool handler with `guardMcpTool({ server, publicKey, product, feature, metric }, handler)` from [clients/js/license.mjs](clients/js/license.mjs).
 - **Server unreachable, or a 5xx error:** carry on with the saved token until it expires, after 14 days by default.
 - **A 403 or 404:** the license has ended.
 
@@ -138,7 +142,7 @@ Approval happens inside Arnold, so an AI app set to auto-approve can't skip it. 
 
 ![The customer portal, showing a Pro license, its features and two active machines](docs/images/portal.png)
 
-Customers sign in with their license key. They can see their plan and machines, free up an old machine, download offline files, and open Stripe to manage billing.
+Customers sign in with their license key. They can see their plan and machines, free up an old machine, download offline files, generate a signed B2B compliance proof (without sharing their secret key), click a deep link (`APP_SCHEMES`) to activate their app directly, and open Stripe to manage billing.
 
 On a license with several seats, the owner can give each teammate their own key and revoke it later, instead of sharing one key.
 
