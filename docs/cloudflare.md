@@ -33,9 +33,15 @@ To avoid D1 writes on rate-limited endpoints under high traffic, bind Cloudflare
 
 Bind an Analytics Engine dataset as `ANALYTICS` to record non-blocking metrics for activations, downloads, and usage without adding rows to D1.
 
-### 4. Cloudflare Turnstile (`TURNSTILE_SECRET_KEY`)
+### 4. Cloudflare Turnstile (`TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`)
 
-Set `TURNSTILE_SECRET_KEY` in `.prod.vars` to require Turnstile human verification on `/v1/portal/license`.
+Keeps bots off the customer portal and the voucher page. Most visitors never see it.
+
+1. Create a widget in the Cloudflare dashboard under **Turnstile**, with your server's address as its hostname.
+2. Add `"TURNSTILE_SITE_KEY": "..."` to `vars` in `deploy.json`, then run `npm run deploy`.
+3. Add `TURNSTILE_SECRET_KEY=...` to `.prod.vars`, then run `npm run secrets`.
+
+Do them in that order. With only the secret key, customers can't sign in. If you call `/v1/portal/license` or `/v1/redeem` from your own page, send a fresh token as `turnstile_token` each time, with the action `portal` or `redeem`.
 
 ### 5. Cloudflare Access / Zero Trust SSO (`CF_ACCESS_TEAM` + `CF_ACCESS_AUD`)
 

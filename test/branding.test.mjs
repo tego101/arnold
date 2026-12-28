@@ -27,7 +27,9 @@ test("HOME_PAGE can show the landing page, redirect, or turn / off", async () =>
 });
 
 test("PORTAL=off leaves only the API and the admin page", () => using({ PORTAL: "off" }, async (s) => {
-  for (const path of ["/", "/portal"]) assert.equal((await get(s, path)).status, 404);
+  for (const path of ["/", "/portal", "/redeem"]) assert.equal((await get(s, path)).status, 404);
+  await s.adminApi("vouchers", "", "POST", { product: "app", code: "HELLO1" });
+  assert.equal((await s.send("/v1/redeem", "POST", { code: "HELLO1", email: "a@b.co" })).status, 201, "your own page can still redeem codes");
   const { key } = (await s.admin("", "POST", { product: "app" })).json;
   assert.equal((await s.send("/v1/portal/license", "POST", { key })).status, 404);
   assert.equal((await s.send("/v1/activate", "POST", { key, product: "app", machine_id: "m" })).status, 200);
@@ -39,7 +41,7 @@ test("PORTAL=off leaves only the API and the admin page", () => using({ PORTAL: 
 test("a white-labeled server never says Arnold to customers", () => using(
   { BRAND_NAME: "Acme & <Co> $&", BRAND_ACCENT: "#112233,#ffee00" }, async (s) => {
     s.purchase("cs_brand");
-    for (const path of ["/portal", "/success?session_id=cs_brand", `/${ADMIN_PATH}/admin`]) {
+    for (const path of ["/portal", "/redeem", "/success?session_id=cs_brand", `/${ADMIN_PATH}/admin`]) {
       const { status, text } = await get(s, path);
       assert.equal(status, 200, path);
       assert.ok(text.includes("Acme &amp; &lt;Co&gt; $&amp;"), path);

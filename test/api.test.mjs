@@ -643,7 +643,7 @@ test("native updater feeds (Tauri, Electron, Sparkle) and license-gated download
   assert.equal(tauri.json.platforms["darwin-aarch64"].url, "https://dl.example/desk-3.0.0.tar.gz");
   assert.equal((await s.send("/v1/updates/tauri/desk-app/darwin-aarch64/3.0.0")).status, 204);
 
-  const elec = await s.send("/v1/updates/electron/desk-app/latest.yml");
+  const elec = await s.send("/v1/updates/electron/desk-app/latest-mac.yml");
   assert.equal(elec.status, 200);
   assert.match(elec.text, /version: 3\.0\.0/);
 

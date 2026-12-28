@@ -318,8 +318,10 @@
     </div>
     <div class="two">
       <label>Download URL <input name="download_url" type="url" placeholder="https://..."></label>
-      <label>Required plan (optional) <input name="required_plan" placeholder="pro"></label>
+      <label>Platform (optional) <input name="platform" placeholder="darwin-aarch64" list="platforms"></label>
     </div>
+    <datalist id="platforms"><option value="darwin-aarch64"><option value="darwin-x86_64"><option value="windows-x86_64"><option value="linux-x86_64"><option value="universal"></datalist>
+    <label>Required plan (optional) <input name="required_plan" placeholder="pro"></label>
     <label>Release notes <textarea name="notes" rows="2"></textarea></label>
     <div class="row"><button class="primary">Publish release</button><button type="button" id="rel-close">Close</button></div>
   </form>
@@ -657,7 +659,7 @@ $("wh-form").onsubmit = async (e) => {
 async function loadReleases() {
   const { releases } = await api("", "GET", undefined, "releases");
   $("rel-list").replaceChildren(...(releases.length ? releases.map((r) => el("div", { className: "machine" },
-    el("div", {}, `${r.product} ${r.version}${r.required_plan ? ` (${r.required_plan})` : ""}`, el("br"),
+    el("div", {}, `${r.product} ${r.version}${r.platform ? ` · ${r.platform}` : ""}${r.required_plan ? ` (${r.required_plan})` : ""}`, el("br"),
       el("span", { className: "dim", textContent: `Released ${day(r.released_at)}${r.download_url ? " · " + r.download_url : ""}` })),
     el("button", { textContent: "Delete", className: "danger", onclick: async () => { await api(`/${r.id}`, "DELETE", undefined, "releases"); loadReleases(); } }),
   )) : [el("p", { className: "dim", textContent: "No releases published yet." })]));
@@ -671,7 +673,7 @@ $("rel-form").onsubmit = async (e) => {
   try {
     await api("", "POST", {
       product: f.product.value, version: f.version.value,
-      download_url: f.download_url.value || null, required_plan: f.required_plan.value || null, notes: f.notes.value,
+      download_url: f.download_url.value || null, platform: f.platform.value.trim() || null, required_plan: f.required_plan.value || null, notes: f.notes.value,
     }, "releases");
     e.target.reset();
     loadReleases();

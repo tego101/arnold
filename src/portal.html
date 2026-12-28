@@ -131,6 +131,7 @@
       </div>
     </div>
   </section>
+  <!-- human check -->
 </main>
 <script type="module" nonce="__NONCE__">
 const $ = (id) => document.getElementById(id);
@@ -274,7 +275,7 @@ $("off-dl").onclick = async () => {
 };
 
 async function load(key) {
-  const d = await post("license", { key });
+  const d = await post("license", { key, turnstile_token: await humanToken() });
   licenseKey = key;
   render(d);
 }

@@ -75,9 +75,9 @@ You can create licenses by hand right away. To sell them, [connect Stripe](docs/
 
 Your server doesn't show Arnold's landing page. Visitors go straight to the customer portal, with your name on it.
 
-- **Name, logo and color:** set them once, and they apply to the customer portal, the purchase page and the admin page.
+- **Name, logo and color:** set them once, and they apply to every page your customers see, and to the admin page.
 - **Home page:** use your own landing page, redirect to your site, or turn it off.
-- **API only:** switch off the customer portal too, and keep the API and the admin page. The voucher page at `/redeem` stays on for now.
+- **API only:** switch off the customer portal too, and keep the API and the admin page.
 
 Your changes live outside Git, so updates never overwrite them. See [docs/branding.md](docs/branding.md).
 
@@ -160,7 +160,7 @@ node bin/arnold.mjs vouchers create my-app --code LAUNCH2026 --uses 50 --plan pr
 node bin/arnold.mjs releases push my-app 2.4.0 ./dist/app.dmg --platform darwin-aarch64
 ```
 
-Uploading a file needs a Cloudflare R2 bucket. Each version can only have one file for now. Run it with `--help` to see every command.
+Uploading a file needs a Cloudflare R2 bucket. Push once per platform to give a version Mac, Windows and Linux files. Run it with `--help` to see every command.
 
 ## Cloudflare extras
 
@@ -170,6 +170,7 @@ You can also connect these, which all have a free tier:
 
 - **R2:** store app downloads and a nightly list of your licenses. The list isn't a full backup.
 - **Cloudflare Access:** sign in to the admin page with Google or GitHub.
+- **Turnstile:** keep bots off the portal and voucher page.
 - **Rate Limiting and Analytics Engine:** for busier servers.
 
 See [docs/cloudflare.md](docs/cloudflare.md).

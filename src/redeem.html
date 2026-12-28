@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Redeem Code — Arnold</title>
+<title>Redeem Code - __BRAND__</title>
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style nonce="__NONCE__">
@@ -66,6 +66,7 @@
     <code id="key"></code>
     <p>Save this key somewhere safe. <a id="portal-link" href="/portal" style="color:var(--accent);font-weight:600">Open in Customer Portal →</a></p>
   </section>
+  <!-- human check -->
 </main>
 <script type="module" nonce="__NONCE__">
 const $ = (id) => document.getElementById(id);
@@ -80,10 +81,11 @@ $("f").onsubmit = async (e) => {
   e.preventDefault();
   $("err").textContent = "";
   try {
+    const turnstile_token = await humanToken();
     const r = await fetch("/v1/redeem", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code: $("code").value.trim(), email: $("email").value.trim() }),
+      body: JSON.stringify({ code: $("code").value.trim(), email: $("email").value.trim(), turnstile_token }),
     });
     const d = await r.json().catch(() => ({ message: "Unexpected response" }));
     if (!r.ok) throw new Error(d.message || "Redemption failed");

@@ -13,19 +13,19 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `POST /v1/deactivate` / `/v1/release` | `key`, `product`, `machine_id` | `ok` |
 | `POST /v1/trial` | `product`, `machine_id`, optional `email`, `name` | `key`, `token`, `expires_at`, `mode`, `plan`, `features` |
 | `POST /v1/usage` | `key`, `product`, `metric`, optional `amount`, `check_only` | `metric`, `period`, `used`, `limit`, `remaining` |
-| `GET /v1/releases/:product/latest` | | Latest release metadata (`version`, `released_at`, `notes`) |
-| `POST /v1/releases/check` | `key`, `product`, optional `current_version` | `latest`, `eligible_latest`, `update_available`, `fallback_until` |
-| `POST /v1/releases/download` | `key`, `product`, optional `version`, `platform` | Streams binary from R2 if hosted there, or returns `download_url`, `sha256`, `signature` |
+| `GET /v1/releases/:product/latest` | Optional `?platform=` | Latest release metadata (`version`, `released_at`, `notes`) |
+| `POST /v1/releases/check` | `key`, `product`, optional `current_version`, `platform` | `latest`, `eligible_latest`, `update_available`, `fallback_until` |
+| `POST /v1/releases/download` | `key`, `product`, optional `version`, `platform` | Streams binary from R2 if hosted there, or returns `download_url`, `sha256`, `signature`. `platform` is required when a version has several files |
 | `GET /v1/updates/tauri/:product/:target/:current_version` | Optional `Bearer <key>` or `?key=` | Tauri updater JSON (`204` if up to date) |
-| `GET /v1/updates/electron/:product/latest.yml` | Optional `Bearer <key>` or `?key=` | Electron updater YAML manifest |
-| `GET /v1/updates/sparkle/:product/appcast.xml` | Optional `Bearer <key>` or `?key=` | macOS Sparkle RSS/XML appcast |
+| `GET /v1/updates/electron/:product/latest.yml`, `latest-mac.yml`, `latest-linux.yml` | Optional `Bearer <key>` or `?key=`, `?platform=` | Electron updater YAML manifest for Windows, Mac or Linux |
+| `GET /v1/updates/sparkle/:product/appcast.xml` | Optional `Bearer <key>` or `?key=`, `?platform=` | macOS Sparkle RSS/XML appcast |
 | `POST /v1/checkout` | `price_id` | `url` of the Stripe payment page |
 | `GET /v1/public-key` | | Active Ed25519 public key (JWK with `kid`) plus `keys` array (edge-cached) |
 | `GET /.well-known/jwks.json` | | Standard JWKS (`{ keys: [...] }`) for Ed25519 key rotation (edge-cached) |
 | `GET /v1/openapi.json` | | OpenAPI 3.1 specification (edge-cached) |
 | `GET /v1/health` | | Health check and D1 latency (`{ ok, db_ms, version }`) |
 | `GET /v1/badge/:product` | | Dynamic flat SVG latest-release badge for READMEs |
-| `GET /redeem` & `POST /v1/redeem` | `code`, `email` | Redeem a voucher/promo code for a real license key |
+| `GET /redeem` & `POST /v1/redeem` | `code`, `email`, optional `turnstile_token` | Redeem a voucher/promo code for a real license key |
 | `GET /device` & `POST /v1/device/start` | `product`, `machine_id`, optional `name` | RFC 8628-style device-flow activation (`device_code`, `user_code`, `verification_url`) |
 | `POST /v1/device/approve` / `/v1/device/poll` | `user_code` + `key` / `device_code` | Approve device in browser; app polls to claim its signed JWT |
 | `GET /v1/revocations` | | Edge-cached anonymous 16-hex SHA-256 hashes of revoked license IDs (zero-phone-home) |
@@ -38,7 +38,7 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `POST /v1/portal/subkeys/revoke` | `key`, `subkey_id` | Revokes a member sub-key (`ok`) |
 | `POST /v1/portal/offline-file` | `key`, `machine_id` | Generates a signed machine-bound `.lic` file for `offline`-mode licenses. The machine keeps its seat until the file expires; only an admin can free it sooner |
 
-Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `offline_locked`, `turnstile_failed`, `domain_not_allowed`, `swap_limit_reached`, `invalid_voucher`.
+Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `offline_locked`, `turnstile_failed`, `domain_not_allowed`, `swap_limit_reached`, `invalid_voucher`, `platform_required`.
 
 ## Billing webhooks
 

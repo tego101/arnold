@@ -42,7 +42,7 @@ export async function checkGeoAnomaly(
  * Verifies an optional Cloudflare Turnstile token when TURNSTILE_SECRET_KEY is configured.
  * Returns true if Turnstile is not configured or verification succeeds.
  */
-export async function verifyTurnstile(env: Env, token: string | null | undefined, ip: string): Promise<boolean> {
+export async function verifyTurnstile(env: Env, token: string | null | undefined, ip: string, action: string): Promise<boolean> {
   if (!env.TURNSTILE_SECRET_KEY?.trim()) return true;
   if (!token?.trim()) return false;
   try {
@@ -52,8 +52,8 @@ export async function verifyTurnstile(env: Env, token: string | null | undefined
       body: JSON.stringify({ secret: env.TURNSTILE_SECRET_KEY, response: token.trim(), remoteip: ip }),
       signal: AbortSignal.timeout(5000),
     });
-    const data = await res.json<{ success?: boolean }>();
-    return data.success === true;
+    const data = await res.json<{ success?: boolean; action?: string }>();
+    return data.success === true && (!data.action || data.action === action); // no reusing another page's token
   } catch {
     return false;
   }

@@ -16,7 +16,8 @@ import portalPage from "./portal.html";
 import { providerWebhooks } from "./providers";
 import redeemPage from "./redeem.html";
 import { fulfill, handleEvent, stripeClient } from "./stripe";
-import { updatesRouter } from "./updates";
+import { FOR_PLATFORM, pickRelease, type ReleaseRow, updatesRouter } from "./updates";
+import { turnstileCsp, turnstileSiteKey, withTurnstile } from "./turnstile";
 
 export interface Env {
   DB: D1Database;
@@ -34,7 +35,8 @@ export interface Env {
   GITHUB_SPONSORS_WEBHOOK_SECRET?: string;
   GITHUB_SPONSORS_PRODUCT?: string;
   APP_SCHEMES?: string; // Optional JSON map: { "my-app": "myapp://activate?key={KEY}" }
-  TURNSTILE_SECRET_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string; // Optional bot check on the portal and voucher page. Needs both keys.
+  TURNSTILE_SITE_KEY?: string;
   CF_ACCESS_TEAM?: string; // Optional Cloudflare Access team name for Zero Trust SSO
   CF_ACCESS_AUD?: string; // Optional Cloudflare Access application AUD tag
   LICENSE_PRIVATE_KEY: string; // Ed25519 private key, as a JWK
@@ -69,7 +71,7 @@ type License = {
   active_days_total: number | null; active_days_used: number; last_active_day: string | null; burst_seats: number;
 };
 type Release = {
-  id: number; product: string; version: string; released_at: number;
+  id: number; product: string; version: string; platform: string | null; released_at: number;
   download_url: string | null; notes: string; required_plan: string | null; created_at: number;
 };
 type C = Context<{ Bindings: Env }>;
@@ -454,17 +456,7 @@ app.post("/v1/device/approve", async (c) => {
   }
   if (!key) return fail(c, 400, "bad_request", "key is required to approve a device");
 
-  const license = await c.env.DB.prepare(
-    `SELECT l.*,
-            CASE WHEN l.suspended = 1 OR COALESCE(p.suspended, 0) = 1 THEN 1 ELSE 0 END AS suspended,
-            CASE WHEN l.paid = 1 AND COALESCE(p.paid, 1) = 1 THEN 1 ELSE 0 END AS paid,
-            COALESCE(l.expires_at, p.expires_at) AS expires_at,
-            COALESCE(l.fallback_until, p.fallback_until) AS fallback_until,
-            COALESCE(l.plan, p.plan) AS plan,
-            CASE WHEN l.features = '[]' AND p.features IS NOT NULL THEN p.features ELSE l.features END AS features
-     FROM licenses l LEFT JOIN licenses p ON p.id = l.parent_id
-     WHERE l.key_hash = ?`,
-  ).bind(await hashKey(key)).first<License>();
+  const license = await c.env.DB.prepare(`${LICENSE_WITH_PARENT} WHERE l.key_hash = ?`).bind(await hashKey(key)).first<License>();
   if (!license || !productMatches(license, dc.product)) {
     return fail(c, 404, "invalid_key", "This license key is not valid for that product");
   }
@@ -534,19 +526,24 @@ app.get("/v1/badge/:product", async (c) => {
   });
 });
 
+const turnstileError = (c: C) => fail(c, 403, "turnstile_failed",
+  turnstileSiteKey(c.env) ? "Human verification failed" : "The human check isn't finished being set up: TURNSTILE_SITE_KEY is missing");
+
 // Self-serve voucher / promo code redemption UI & API
 app.get("/redeem", (c) => {
+  if (portalOff(c)) return c.notFound();
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  const human = turnstileCsp(c.env);
   c.header("Referrer-Policy", "no-referrer");
   c.header("Content-Security-Policy",
-    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
-  return c.html(brandPage(redeemPage, c.env, nonce));
+    `default-src 'none'; script-src 'nonce-${nonce}'${human.script};${human.frame} style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
+  return c.html(withTurnstile(brandPage(redeemPage, c.env, nonce), c.env, nonce, "redeem"));
 });
 
 app.post("/v1/redeem", async (c) => {
   const body = await readBody(c);
-  if (!(await verifyTurnstile(c.env, str(body.turnstile_token, 2000), clientIp(c)))) {
-    return fail(c, 403, "turnstile_failed", "Human verification failed");
+  if (!(await verifyTurnstile(c.env, str(body.turnstile_token, 2048), clientIp(c), "redeem"))) {
+    return turnstileError(c);
   }
   const code = str(body.code, 100);
   const email = str(body.email, 200);
@@ -633,14 +630,18 @@ app.get("/v1/public-key", (c) =>
 app.get("/.well-known/jwks.json", (c) =>
   edgeCachedJson(c.req.raw, 300, async () => ({ keys: (await publicJwks(c.env.LICENSE_PRIVATE_KEY, c.env.LICENSE_PREVIOUS_PUBLIC_KEYS)).keys }), execCtx(c)));
 
-// Sub-keys inherit billing/suspension/plan/features/fallback from their parent team license.
+// Sub-keys inherit billing/suspension/plan/features/fallback/products/domains/grace/swap limits from their parent team license.
 const LICENSE_WITH_PARENT = `SELECT l.*,
             CASE WHEN l.suspended = 1 OR COALESCE(p.suspended, 0) = 1 THEN 1 ELSE 0 END AS suspended,
             CASE WHEN l.paid = 1 AND COALESCE(p.paid, 1) = 1 THEN 1 ELSE 0 END AS paid,
             COALESCE(l.expires_at, p.expires_at) AS expires_at,
             COALESCE(l.fallback_until, p.fallback_until) AS fallback_until,
             COALESCE(l.plan, p.plan) AS plan,
-            CASE WHEN l.features = '[]' AND p.features IS NOT NULL THEN p.features ELSE l.features END AS features
+            CASE WHEN l.features = '[]' AND p.features IS NOT NULL THEN p.features ELSE l.features END AS features,
+            CASE WHEN l.extra_products = '[]' THEN COALESCE(p.extra_products, '[]') ELSE l.extra_products END AS extra_products,
+            CASE WHEN l.allowed_domains = '[]' THEN COALESCE(p.allowed_domains, '[]') ELSE l.allowed_domains END AS allowed_domains,
+            CASE WHEN l.grace_days = 0 THEN COALESCE(p.grace_days, 0) ELSE l.grace_days END AS grace_days,
+            COALESCE(l.max_swaps_per_month, p.max_swaps_per_month) AS max_swaps_per_month
      FROM licenses l LEFT JOIN licenses p ON p.id = l.parent_id`;
 
 // Clients accept a token for machine "*" on any computer, so only an admin may ask for one.
@@ -948,7 +949,7 @@ app.post("/v1/usage", async (c) => {
   if (!key || !product || !metric || !Number.isInteger(amount) || amount < 0) {
     return fail(c, 400, "bad_request", "key, product, metric, and a non-negative integer amount are required");
   }
-  const license = await c.env.DB.prepare("SELECT * FROM licenses WHERE key_hash = ? AND product = ?")
+  const license = await c.env.DB.prepare(`${LICENSE_WITH_PARENT} WHERE l.key_hash = ? AND l.product = ?`)
     .bind(await hashKey(key), product).first<License>();
   if (!license) return fail(c, 404, "invalid_key", "This license key is not valid");
   if (license.suspended) return fail(c, 403, "suspended", "This license is suspended");
@@ -995,14 +996,16 @@ app.post("/v1/usage", async (c) => {
 // Product releases & version gating
 app.get("/v1/releases/:product/latest", async (c) => {
   const product = c.req.param("product");
-  const latest = await c.env.DB.prepare(
-    "SELECT version, released_at, download_url, notes, required_plan FROM releases WHERE product = ? ORDER BY released_at DESC, id DESC LIMIT 1",
-  ).bind(product).first<Omit<Release, "id" | "product" | "created_at">>();
+  const platform = str(c.req.query("platform"), 64) ?? "";
+  const { results } = await c.env.DB.prepare(`SELECT * FROM releases WHERE product = ?1 AND ${FOR_PLATFORM} ORDER BY released_at DESC, id DESC LIMIT 20`)
+    .bind(product, platform).all<ReleaseRow>();
+  const latest = pickRelease(results, platform);
   if (!latest) return fail(c, 404, "not_found", "No releases found for that product");
   // Hide download_url if gated by required_plan unless verified via /v1/releases/check.
   return c.json({
     product,
     version: latest.version,
+    platform: latest.platform,
     released_at: latest.released_at,
     notes: latest.notes,
     required_plan: latest.required_plan,
@@ -1015,25 +1018,26 @@ app.post("/v1/releases/check", async (c) => {
   const key = str(body.key);
   const product = str(body.product);
   const currentVersion = str(body.current_version, 64);
+  const platform = str(body.platform, 64) ?? "";
   if (!key || !product) return fail(c, 400, "bad_request", "key and product are required");
 
-  const license = await c.env.DB.prepare("SELECT * FROM licenses WHERE key_hash = ? AND product = ?")
+  const license = await c.env.DB.prepare(`${LICENSE_WITH_PARENT} WHERE l.key_hash = ? AND l.product = ?`)
     .bind(await hashKey(key), product).first<License>();
   if (!license) return fail(c, 404, "invalid_key", "This license key is not valid");
   const state = accessState(c, license);
   if ("error" in state) return state.error;
 
   const { results } = await c.env.DB.prepare(
-    "SELECT version, released_at, download_url, notes, required_plan FROM releases WHERE product = ? ORDER BY released_at DESC, id DESC LIMIT 100",
-  ).bind(product).all<Omit<Release, "id" | "product" | "created_at">>();
+    `SELECT version, platform, released_at, download_url, notes, required_plan FROM releases WHERE product = ?1 AND ${FOR_PLATFORM} ORDER BY released_at DESC, id DESC LIMIT 100`,
+  ).bind(product, platform).all<Omit<Release, "id" | "product" | "created_at">>();
   if (!results.length) return fail(c, 404, "not_found", "No releases found for that product");
 
   const latest = results[0];
-  const eligible = results.find((rel) => {
+  const eligible = pickRelease(results, platform, (rel) => {
     if (rel.required_plan && rel.required_plan !== license.plan) return false;
     if (state.fallbackOnly && license.fallback_until && rel.released_at > license.fallback_until) return false;
     return true;
-  }) ?? null;
+  });
 
   return c.json({
     product,
@@ -1143,10 +1147,11 @@ app.post("/v1/checkout", async (c) => {
 
 app.get("/portal", (c) => {
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  const human = turnstileCsp(c.env);
   c.header("Referrer-Policy", "no-referrer");
   c.header("Content-Security-Policy",
-    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
-  return c.html(brandPage(portalPage, c.env, nonce));
+    `default-src 'none'; script-src 'nonce-${nonce}'${human.script};${human.frame} style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
+  return c.html(withTurnstile(brandPage(portalPage, c.env, nonce), c.env, nonce, "portal"));
 });
 
 async function portalLicense(c: C) {
@@ -1160,8 +1165,8 @@ async function portalLicense(c: C) {
 
 app.post("/v1/portal/license", async (c) => {
   const body = await readBody(c);
-  if (!(await verifyTurnstile(c.env, str(body.turnstile_token, 2000), clientIp(c)))) {
-    return fail(c, 403, "turnstile_failed", "Human verification failed");
+  if (!(await verifyTurnstile(c.env, str(body.turnstile_token, 2048), clientIp(c), "portal"))) {
+    return turnstileError(c);
   }
   const key = str(body.key);
   if (!key) return fail(c, 400, "bad_request", "key is required");
@@ -2001,7 +2006,7 @@ app.post("/:slug/admin/api/releases", async (c) => {
     ).bind(product, version, releasedAt, downloadUrl, notes, requiredPlan, platform, signature, sha256Hex, fileSize).first<{ id: number }>();
     return c.json({ id: row!.id, product, version, released_at: releasedAt }, 201);
   } catch {
-    return fail(c, 409, "duplicate_release", "That product version already exists");
+    return fail(c, 409, "duplicate_release", "That product version already exists for this platform");
   }
 });
 
@@ -2012,11 +2017,12 @@ app.put("/:slug/admin/api/releases/:id/artifact", async (c) => {
   }
   const id = positiveId(c.req.param("id"));
   if (!id) return fail(c, 400, "bad_request", "Invalid release id");
-  const rel = await c.env.DB.prepare("SELECT id, product, version FROM releases WHERE id = ?").bind(id).first<{ id: number; product: string; version: string }>();
+  const rel = await c.env.DB.prepare("SELECT id, product, version, platform FROM releases WHERE id = ?").bind(id).first<{ id: number; product: string; version: string; platform: string | null }>();
   if (!rel) return fail(c, 404, "not_found", "No such release");
 
   const filename = (c.req.query("filename") ?? `${rel.product}-${rel.version}.bin`).replace(/[^a-zA-Z0-9._-]/g, "_");
-  const r2Key = `releases/${rel.product}/${rel.version}/${filename}`;
+  const folder = rel.platform ? `${rel.platform.replace(/[^a-zA-Z0-9._-]/g, "_")}/` : "";
+  const r2Key = `releases/${rel.product}/${rel.version}/${folder}${filename}`;
   const bytes = await c.req.arrayBuffer();
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   const sha256Hex = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");

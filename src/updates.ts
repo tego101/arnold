@@ -3,7 +3,7 @@ import { trackMetric } from "./cf";
 import { hashKey } from "./crypto";
 import type { Env } from "./index";
 
-type ReleaseRow = {
+export type ReleaseRow = {
   id: number; product: string; version: string; released_at: number;
   download_url: string | null; notes: string; required_plan: string | null;
   r2_key: string | null; platform: string | null; signature: string | null;
@@ -17,6 +17,24 @@ type LicenseCheck = {
 
 const now = () => Math.floor(Date.now() / 1000);
 const xmlEsc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** SQL for releases that run on platform ?2. An empty ?2 means any. */
+export const FOR_PLATFORM = "(?2 = '' OR platform IS NULL OR platform = ?2 OR platform = 'universal')";
+
+/** The newest allowed release, preferring a file made for this exact platform over a universal one. */
+export function pickRelease<R extends Pick<ReleaseRow, "version" | "platform">>(results: R[], platform: string, allowed: (r: R) => boolean = () => true): R | null {
+  const newest = results.find(allowed);
+  if (!newest) return null;
+  return results.find((r) => r.version === newest.version && r.platform === platform && allowed(r)) ?? newest;
+}
+
+type Os = "mac" | "windows" | "linux";
+/** Whether a file can run on this system. Platforms with other names are allowed everywhere. */
+function runsOn(os: Os, platform: string | null) {
+  const p = platform?.toLowerCase() ?? "";
+  const its: Os | null = /^(darwin|mac|osx)/.test(p) ? "mac" : /^win/.test(p) ? "windows" : /^linux/.test(p) ? "linux" : null;
+  return !its || its === os;
+}
 
 async function resolveLicenseForUpdates(env: Env, key: string, product: string) {
   const lic = await env.DB.prepare(
@@ -62,13 +80,18 @@ updatesRouter.post("/releases/download", async (c) => {
 
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM releases WHERE product = ?1
-       AND (?2 = '' OR version = ?2)
-       AND (?3 = '' OR platform IS NULL OR platform = ?3 OR platform = 'universal')
+       AND ${FOR_PLATFORM}
+       AND (?3 = '' OR version = ?3)
      ORDER BY released_at DESC, id DESC LIMIT 50`,
-  ).bind(product, version, platform).all<ReleaseRow>();
+  ).bind(product, platform, version).all<ReleaseRow>();
 
-  const target = results.find((r) => isEligible(r, check.lic, check.fallbackOnly));
+  const allowed = (r: ReleaseRow) => isEligible(r, check.lic, check.fallbackOnly);
+  const target = pickRelease(results, platform, allowed);
   if (!target) return c.json({ error: "not_found", message: "No eligible release found for this license" }, 404);
+  const files = results.filter((r) => r.version === target.version && allowed(r));
+  if (!platform && files.length > 1) {
+    return c.json({ error: "platform_required", message: `Say which platform to download: ${files.map((r) => r.platform ?? "universal").join(", ")}` }, 400);
+  }
 
   trackMetric(c.env, "download", product, (c.req.raw as unknown as { cf?: { country?: string } }).cf?.country);
 
@@ -90,6 +113,7 @@ updatesRouter.post("/releases/download", async (c) => {
   return c.json({
     product: target.product,
     version: target.version,
+    platform: target.platform,
     released_at: target.released_at,
     download_url: target.download_url,
     sha256: target.sha256,
@@ -116,11 +140,11 @@ updatesRouter.get("/updates/tauri/:product/:target/:current_version", async (c) 
 
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM releases WHERE product = ?1
-       AND (platform = ?2 OR platform IS NULL OR platform = 'universal')
+       AND ${FOR_PLATFORM}
      ORDER BY released_at DESC, id DESC LIMIT 50`,
   ).bind(product, target).all<ReleaseRow>();
 
-  const rel = results.find((r) => isEligible(r, lic, fallbackOnly));
+  const rel = pickRelease(results, target, (r) => isEligible(r, lic, fallbackOnly));
   if (!rel || rel.version === current) return c.body(null, 204);
 
   return c.json({
@@ -136,9 +160,13 @@ updatesRouter.get("/updates/tauri/:product/:target/:current_version", async (c) 
   });
 });
 
-// Electron updater YAML feed: GET /v1/updates/electron/:product/latest.yml
-updatesRouter.get("/updates/electron/:product/latest.yml", async (c) => {
+// Electron updater YAML feeds: GET /v1/updates/electron/:product/latest.yml (Windows), latest-mac.yml and latest-linux.yml
+const ELECTRON_FEEDS: Record<string, Os> = { "latest.yml": "windows", "latest-mac.yml": "mac", "latest-linux.yml": "linux" };
+updatesRouter.get("/updates/electron/:product/:feed", async (c) => {
   const product = c.req.param("product");
+  const os = ELECTRON_FEEDS[c.req.param("feed")];
+  if (!os) return c.json({ error: "not_found", message: "No such feed" }, 404);
+  const platform = c.req.query("platform")?.trim() ?? "";
   const key = c.req.header("authorization")?.replace(/^Bearer /i, "").trim() || c.req.query("key")?.trim() || "";
   let lic: LicenseCheck | undefined;
   let fallbackOnly = false;
@@ -150,9 +178,9 @@ updatesRouter.get("/updates/electron/:product/latest.yml", async (c) => {
   }
 
   const { results } = await c.env.DB.prepare(
-    "SELECT * FROM releases WHERE product = ? ORDER BY released_at DESC, id DESC LIMIT 50",
-  ).bind(product).all<ReleaseRow>();
-  const rel = results.find((r) => isEligible(r, lic, fallbackOnly));
+    `SELECT * FROM releases WHERE product = ?1 AND ${FOR_PLATFORM} ORDER BY released_at DESC, id DESC LIMIT 50`,
+  ).bind(product, platform).all<ReleaseRow>();
+  const rel = pickRelease(results, platform, (r) => runsOn(os, r.platform) && isEligible(r, lic, fallbackOnly));
   if (!rel) return c.json({ error: "not_found", message: "No eligible release found" }, 404);
 
   const yml = [
@@ -167,6 +195,7 @@ updatesRouter.get("/updates/electron/:product/latest.yml", async (c) => {
 // macOS Sparkle XML appcast: GET /v1/updates/sparkle/:product/appcast.xml
 updatesRouter.get("/updates/sparkle/:product/appcast.xml", async (c) => {
   const product = c.req.param("product");
+  const platform = c.req.query("platform")?.trim() ?? ""; // for separate Apple and Intel feeds
   const key = c.req.header("authorization")?.replace(/^Bearer /i, "").trim() || c.req.query("key")?.trim() || "";
   let lic: LicenseCheck | undefined;
   let fallbackOnly = false;
@@ -178,9 +207,9 @@ updatesRouter.get("/updates/sparkle/:product/appcast.xml", async (c) => {
   }
 
   const { results } = await c.env.DB.prepare(
-    "SELECT * FROM releases WHERE product = ? ORDER BY released_at DESC, id DESC LIMIT 20",
-  ).bind(product).all<ReleaseRow>();
-  const eligible = results.filter((r) => isEligible(r, lic, fallbackOnly));
+    `SELECT * FROM releases WHERE product = ?1 AND ${FOR_PLATFORM} ORDER BY released_at DESC, id DESC LIMIT 50`,
+  ).bind(product, platform).all<ReleaseRow>();
+  const eligible = results.filter((r) => runsOn("mac", r.platform) && isEligible(r, lic, fallbackOnly)).slice(0, 20);
   if (!eligible.length) return c.json({ error: "not_found", message: "No eligible releases found" }, 404);
 
   const items = eligible.map((r) => `    <item>

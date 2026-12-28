@@ -9,7 +9,7 @@ export const WEBHOOK_SECRET = "whsec_test";
 export const ADMIN_PATH = "testslug";
 export const ADMIN = "admin-test-token";
 
-export async function start({ port, bindings = {} } = {}) {
+export async function start({ port, bindings = {}, r2 = false } = {}) {
   const out = await build({
     entryPoints: ["src/index.ts"], bundle: true, format: "esm", write: false, platform: "neutral",
     mainFields: ["module", "main"], conditions: ["workerd", "worker", "import"], loader: { ".html": "text" }, external: ["node:*"],
@@ -17,10 +17,11 @@ export async function start({ port, bindings = {} } = {}) {
   const jwk = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
   const stripe = {}; // "GET /v1/path" -> object, filled in by tests
   const webhooksReceived = [];
+  const usedTokens = new Set();
   const unexpected = [], stripeBodies = [];
   const mf = new Miniflare(convertV4MiniflareOptions({
     modules: true, script: out.outputFiles[0].text, port, compatibilityDate: "2026-12-01", compatibilityFlags: ["nodejs_compat"],
-    d1Databases: { DB: "test" },
+    d1Databases: { DB: "test" }, r2Buckets: r2 ? { RELEASES_BUCKET: "files" } : undefined,
     bindings: {
       TOKEN_DAYS: "14", STRIPE_SECRET_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: WEBHOOK_SECRET,
       LICENSE_PRIVATE_KEY: JSON.stringify(jwk), KEY_SECRET: "test-key-secret", ADMIN_TOKEN: ADMIN, ADMIN_PATH,
@@ -31,6 +32,12 @@ export async function start({ port, bindings = {} } = {}) {
       const url = new URL(req.url), id = `${req.method} ${url.pathname}`;
       if (url.host === "api.stripe.com") stripeBodies.push(await req.clone().text());
       if (url.host === "api.stripe.com" && stripe[id]) return Response.json(stripe[id]);
+      if (url.host === "challenges.cloudflare.com") { // Turnstile: "good-<action>-<anything>" passes, once
+        const { response } = await req.json(), [good, action] = response.split("-");
+        const success = !usedTokens.has(response) && (good === "good" || response.startsWith("XXXX.DUMMY"));
+        if (good === "good") usedTokens.add(response);
+        return Response.json({ success, ...(good === "good" ? { action } : {}) });
+      }
       if (url.host === "hooks.test") {
         const body = await req.text();
         webhooksReceived.push({ url: req.url, signature: req.headers.get("x-arnold-signature"), body: JSON.parse(body), raw: body });

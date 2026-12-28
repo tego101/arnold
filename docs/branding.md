@@ -58,7 +58,7 @@ To run just the API and the admin page:
 { "vars": { "HOME_PAGE": "off", "PORTAL": "off" } }
 ```
 
-`PORTAL: "off"` removes the customer portal and its API. Customers then can't free up a machine themselves unless your app does it with `/v1/deactivate`.
+`PORTAL: "off"` removes the customer portal and its API, and the voucher page. Your own page can still redeem codes with `POST /v1/redeem`. Customers then can't free up a machine themselves unless your app does it with `/v1/deactivate`.
 
 ## The admin address
 
