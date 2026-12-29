@@ -34,7 +34,7 @@ function normalizeKeys(publicKey, publicKeys) {
  * - Perpetual fallback via `releaseDate` (unix seconds, Date, or ISO date string)
  * - Optional `feature` check
  */
-export async function verify(token, { publicKey, publicKeys, product, machineId, domain, releaseDate, feature } = {}) {
+export async function verify(token, { publicKey, publicKeys, product, machineId, domain, releaseDate, feature, lastSeen } = {}) {
   try {
     const parts = token.split(".");
     if (parts.length !== 3) return null;
@@ -80,6 +80,8 @@ export async function verify(token, { publicKey, publicKeys, product, machineId,
 
     const nowSec = Date.now() / 1000;
     if (typeof claims.exp !== "number" || (typeof claims.iat === "number" && claims.iat > nowSec + 300)) return null;
+    // Monotonic clock-rollback check: reject if system clock moved backwards past a saved lastSeen timestamp (>5m skew).
+    if (typeof lastSeen === "number" && nowSec + 300 < lastSeen) return null;
     const rel = toUnix(releaseDate);
     const inFallbackWindow = Boolean(claims.fallback_until && rel !== null && rel <= claims.fallback_until);
     const inGraceWindow = Boolean(claims.grace_until && nowSec <= claims.grace_until);
@@ -175,6 +177,59 @@ export async function pollDeviceFlow(server, deviceCode) {
   if (res.status === 202) return data;
   if (!res.ok) throw Object.assign(new Error(data.message), { code: data.error });
   return data;
+}
+
+/**
+ * Continuous runtime license guard: re-verifies signature, machineId, exp, and monotonic
+ * `lastSeen` on a timer while the app is running, and refreshes the token in the background.
+ */
+export function createGuard({
+  server, key, product, machineId, domain, publicKey, publicKeys, releaseDate, feature,
+  getToken, setToken, getLastSeen, setLastSeen,
+  onValid, onInvalid,
+  checkIntervalMs = 15 * 60_000,
+  refreshIntervalMs = 24 * 60 * 60_000,
+}) {
+  let lastRefresh = 0;
+
+  async function checkNow() {
+    const token = await getToken();
+    const lastSeen = getLastSeen ? await getLastSeen() : undefined;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof lastSeen === "number" && nowSec + 300 < lastSeen) {
+      onInvalid?.("clock_rollback");
+      return null;
+    }
+    if (setLastSeen && (typeof lastSeen !== "number" || nowSec > lastSeen)) {
+      await setLastSeen(nowSec);
+    }
+    const claims = token
+      ? await verify(token, { publicKey, publicKeys, product, machineId, domain, releaseDate, feature, lastSeen })
+      : null;
+    if (!claims) {
+      onInvalid?.("invalid_or_expired");
+      return null;
+    }
+    onValid?.(claims);
+
+    if (server && key && Date.now() - lastRefresh >= refreshIntervalMs) {
+      try {
+        const res = await call(server, "refresh", { key, product, machineId, domain });
+        lastRefresh = Date.now();
+        if (res.token) await setToken?.(res.token);
+      } catch (err) {
+        if (err?.code && !["server_error", "rate_limited"].includes(err.code)) {
+          onInvalid?.(err.code);
+          return null;
+        }
+      }
+    }
+    return claims;
+  }
+
+  const timer = checkIntervalMs > 0 ? setInterval(() => { checkNow().catch(() => {}); }, checkIntervalMs) : null;
+  if (timer && typeof timer.unref === "function") timer.unref();
+  return { checkNow, stop: () => { if (timer) clearInterval(timer); } };
 }
 
 /**

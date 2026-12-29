@@ -72,6 +72,7 @@ def verify(
     public_keys: Any = None,
     release_date: int | None = None,
     feature: str | None = None,
+    last_seen: int | None = None,
 ) -> dict[str, Any] | None:
     """Offline Ed25519 verification. Returns JWT claims dict or None if invalid."""
     try:
@@ -103,6 +104,8 @@ def verify(
 
         now = time.time()
         if claims.get("iat", 0) > now + 300:
+            return None
+        if last_seen is not None and now + 300 < last_seen:
             return None
         fb_until = claims.get("fallback_until")
         in_fallback = bool(fb_until and release_date is not None and release_date <= fb_until)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, generateKeyPairSync } from "node:crypto";
 import { after, before, test } from "node:test";
-import { call, checkRelease, guardMcpTool, hasFeature, isRevoked, pollDeviceFlow, recordUsage, startDeviceFlow, verify } from "../clients/js/license.mjs";
+import { call, checkRelease, createGuard, guardMcpTool, hasFeature, isRevoked, pollDeviceFlow, recordUsage, startDeviceFlow, verify } from "../clients/js/license.mjs";
 import { start } from "./server.mjs";
 
 const prevPub = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }).x;
@@ -868,4 +868,26 @@ test("zero-phone-home revocations, B2B compliance proofs, GitHub Sponsors, deep 
   assert.deepEqual(await guarded({ license_key: quotaLic.json.key }), { ok: true });
   const second = await guarded({ license_key: quotaLic.json.key });
   assert.equal(second.isError, true);
+
+  // Clock-rollback detection (lastSeen) & continuous runtime LicenseGuard
+  const guardLic = await s.admin("", "POST", { product: "guard-app" });
+  const gAct = await post("activate", guardLic.json.key, "pc", "guard-app");
+  const futureSeen = Math.floor(Date.now() / 1000) + 3600;
+  assert.equal(await verify(gAct.json.token, { publicKey: s.publicKey, product: "guard-app", machineId: "pc", lastSeen: futureSeen }), null);
+
+  let savedToken = gAct.json.token;
+  let savedSeen = Math.floor(Date.now() / 1000) - 10;
+  const reasons = [];
+  const guard = createGuard({
+    server: s.url, key: guardLic.json.key, product: "guard-app", machineId: "pc", publicKey: s.publicKey,
+    getToken: () => savedToken, setToken: (t) => { savedToken = t; },
+    getLastSeen: () => savedSeen, setLastSeen: (t) => { savedSeen = t; },
+    onInvalid: (reason) => reasons.push(reason),
+    checkIntervalMs: 0, refreshIntervalMs: 0,
+  });
+  assert.ok(await guard.checkNow());
+  await s.admin(`/${guardLic.json.id}`, "PATCH", { suspended: true });
+  assert.equal(await guard.checkNow(), null);
+  assert.equal(reasons[0], "suspended");
+  guard.stop();
 });

@@ -44,6 +44,7 @@ type VerifyOptions struct {
 	MachineID   string
 	ReleaseDate int64  // Optional unix seconds of this app version's release date (for perpetual fallback)
 	Feature     string // Optional required feature flag
+	LastSeen    int64  // Optional highest previously observed unix timestamp (detects clock rollback)
 }
 
 var ErrInvalid = errors.New("license token is not valid on this machine")
@@ -137,7 +138,7 @@ func VerifyWithOptions(token string, opts VerifyOptions) (*Claims, error) {
 	}
 
 	now := time.Now().Unix()
-	if c.IssuedAt > now+300 {
+	if c.IssuedAt > now+300 || (opts.LastSeen > 0 && now+300 < opts.LastSeen) {
 		return nil, ErrInvalid
 	}
 	inFallback := c.FallbackUntil > 0 && opts.ReleaseDate > 0 && opts.ReleaseDate <= c.FallbackUntil

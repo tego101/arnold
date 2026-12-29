@@ -46,6 +46,7 @@ pub struct VerifyOptions<'a> {
     pub machine_id: &'a str,
     pub release_date: Option<i64>,
     pub feature: Option<&'a str>,
+    pub last_seen: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,6 +126,11 @@ pub fn verify(token: &str, opts: &VerifyOptions<'_>) -> Result<Claims, &'static 
         .unwrap_or(0);
     if claims.iat > now + 300 {
         return Err("token issued in the future");
+    }
+    if let Some(seen) = opts.last_seen {
+        if now + 300 < seen {
+            return Err("clock rollback detected");
+        }
     }
     let in_fallback = match (claims.fallback_until, opts.release_date) {
         (Some(cutoff), Some(rel)) => rel <= cutoff,
