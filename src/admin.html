@@ -34,6 +34,9 @@
   header h1 { margin-right: auto; }
   .toolbar { margin-bottom: 16px; }
   .toolbar .spacer { margin-right: auto; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; padding-bottom: 16px; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+  .metric-label { font: 600 10px/1.2 var(--mono); text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); margin-bottom: 3px; }
+  .metric-val { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
 
   input, textarea, select, button {
     font: inherit; color: inherit; background: var(--surface);
@@ -138,7 +141,7 @@
       <button id="ai">AI access</button>
       <button id="logout">Sign out</button>
     </header>
-    <div id="metrics" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;padding-bottom:16px;margin-bottom:16px;border-bottom:1px solid var(--line)" hidden></div>
+    <div id="metrics" class="metrics" hidden></div>
     <div class="toolbar">
       <input id="q" type="search" placeholder="Email, product, plan or key" aria-label="Search licenses">
       <select id="mode-filter" aria-label="Filter by mode">
@@ -398,8 +401,8 @@ async function loadMetrics() {
       ["Anomalies (7d)", String(m.anomalies_7d ?? 0)],
     ];
     $("metrics").replaceChildren(...items.map(([k, v]) => el("div", {},
-      el("div", { className: "dim mono", style: "font-size:10px;text-transform:uppercase;letter-spacing:0.08em", textContent: k }),
-      el("div", { style: "font-size:18px;font-weight:700;font-variant-numeric:tabular-nums", textContent: v }),
+      el("div", { className: "metric-label", textContent: k }),
+      el("div", { className: "metric-val", textContent: v }),
     )));
     $("metrics").hidden = false;
   } catch {}

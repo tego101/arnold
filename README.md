@@ -25,7 +25,7 @@ Stripe handles the payments. Arnold handles the keys.
 
 You built an app and want to sell it. Arnold issues a key when someone pays, limits how many machines it works on, and lets your app check it **without an internet connection**. You own the server, the data and the signing key.
 
-- **Paid for by Stripe:** a purchase or subscription becomes a license key. Refunds, disputes and cancellations update it for you.
+- **Paid for by Stripe (or any MoR):** Stripe, Polar.sh, Paddle, Lemon Squeezy, Gumroad, and GitHub Sponsors webhooks turn purchases, subscriptions, and sponsorships into license keys — handling refunds, disputes, and cancellations automatically. Buyers on non-Stripe providers retrieve their key at `/claim`.
 - **Every common (and uncommon) license type:** per machine, floating seats, AI-agent burst seats, Active-Days time-bank licenses, free trials, team keys, several products on one key, locked to a domain, or fully offline.
 - **Zero-friction activation:** RFC 8628-style Device-Flow codes at `/device` (no key typing in CLIs), Smart Seat Handoff (`replace_machine_id` on `409`), and one-click deep-link activation (`APP_SCHEMES`).
 - **Plans, features and quotas:** sell Basic and Pro from one app, with feature flags signed into the license, monthly/lifetime usage limits, and drop-in MCP tool monetization (`guardMcpTool`).
@@ -38,8 +38,6 @@ You built an app and want to sell it. Arnold issues a key when someone pays, lim
 - **Customers help themselves:** they see their license, free up machines and manage team keys in the portal.
 - **Manage it by chatting:** connect Claude Code or another MCP app. Creating, suspending or replacing a license waits for your approval.
 - **Your name on it:** use your own logo, color and home page, or run just the API.
-
-Webhooks for Polar, Paddle, Lemon Squeezy, Gumroad, and GitHub Sponsors are **experimental**. They create licenses, but don't show the buyer the key or handle every refund and cancellation yet. Use Stripe if you're taking real payments.
 
 ## Live demo
 

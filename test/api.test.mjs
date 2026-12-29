@@ -621,6 +621,38 @@ test("multi-provider billing webhooks (Polar, Paddle, Lemon Squeezy, Gumroad)", 
     assert.equal(rGum.status, 200);
     assert.equal((await srv.admin("?q=gum-app")).json.licenses.length, 1);
 
+    // Buyer can claim their key at /claim + POST /v1/claim with order_id + email
+    assert.equal((await srv.send("/claim")).status, 200);
+    const claimed = await srv.send("/v1/claim", "POST", { provider: "polar", order_id: "ord_1", email: "p@ex.com" });
+    assert.equal(claimed.status, 200);
+    assert.equal(claimed.json.product, "polar-app");
+    assert.equal((await srv.send("/v1/activate", "POST", { key: claimed.json.key, product: "polar-app", machine_id: "m1" })).status, 200);
+    // Wrong email cannot claim
+    assert.equal((await srv.send("/v1/claim", "POST", { provider: "polar", order_id: "ord_1", email: "wrong@ex.com" })).status, 404);
+
+    // Polar refund revokes license and blocks /v1/claim
+    const polarRef = JSON.stringify({ type: "order.refunded", data: { id: "ord_1" } });
+    const polarRefSig = createHmac("sha256", Buffer.from("polar-secret")).update(`msg_2.${ts}.${polarRef}`).digest("base64");
+    assert.equal((await fetch(srv.url + "/webhook/polar", {
+      method: "POST", body: polarRef,
+      headers: { "webhook-id": "msg_2", "webhook-timestamp": ts, "webhook-signature": `v1,${polarRefSig}` },
+    })).status, 200);
+    assert.equal((await srv.send("/v1/claim", "POST", { provider: "polar", order_id: "ord_1", email: "p@ex.com" })).status, 404);
+
+    // Paddle chargeback suspends
+    const padCb = JSON.stringify({ event_type: "adjustment.created", data: { transaction_id: "txn_1", action: "chargeback" } });
+    const padCbSig = createHmac("sha256", "paddle-secret").update(`${ts}:${padCb}`).digest("hex");
+    assert.equal((await fetch(srv.url + "/webhook/paddle", {
+      method: "POST", body: padCb, headers: { "paddle-signature": `ts=${ts};h1=${padCbSig}` },
+    })).status, 200);
+    assert.equal((await srv.send("/v1/claim", "POST", { provider: "paddle", order_id: "txn_1", email: "pad@ex.com" })).status, 404);
+
+    // Gumroad dispute suspends, dispute_won restores
+    await fetch(srv.url + "/webhook/gumroad", { method: "POST", body: new URLSearchParams({ seller_id: "seller_123", sale_id: "sale_1", disputed: "true" }) });
+    assert.equal((await srv.send("/v1/claim", "POST", { provider: "gumroad", order_id: "sale_1", email: "g@ex.com" })).status, 404);
+    await fetch(srv.url + "/webhook/gumroad", { method: "POST", body: new URLSearchParams({ seller_id: "seller_123", sale_id: "sale_1", dispute_won: "true" }) });
+    assert.equal((await srv.send("/v1/claim", "POST", { provider: "gumroad", order_id: "sale_1", email: "g@ex.com" })).status, 200);
+
     // Forged signature rejected
     const bad = await fetch(srv.url + "/webhook/lemonsqueezy", { method: "POST", body: lsBody, headers: { "x-signature": "bad" } });
     assert.equal(bad.status, 400);

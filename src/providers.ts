@@ -53,40 +53,64 @@ type ProviderLicenseInput = {
   maxMachines?: number;
   prefix?: string | null;
   subscriptionId?: string | null;
+  paid?: boolean;
 };
 
 async function upsertProviderLicense(env: Env, input: ProviderLicenseInput) {
   const prefix = normalizePrefix(input.prefix);
   const key = await deriveKey(env.KEY_SECRET, input.sourceId, 1, prefix);
+  const paidInt = input.paid === false ? 0 : 1;
+  const email = input.email ? input.email.trim().toLowerCase() : null;
   const row = await env.DB.prepare(
     `INSERT INTO licenses (key_hash, source_id, product, email, stripe_subscription, paid, max_machines, plan, features, key_prefix, provider)
-     VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
-     ON CONFLICT (source_id) DO UPDATE SET paid = 1, plan = COALESCE(excluded.plan, plan)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (source_id) DO UPDATE SET
+       paid = excluded.paid,
+       email = COALESCE(excluded.email, email),
+       plan = COALESCE(excluded.plan, plan),
+       max_machines = excluded.max_machines
      RETURNING id`,
   ).bind(
-    await hashKey(key), input.sourceId, input.product, input.email, input.subscriptionId ?? null,
-    input.maxMachines ?? 3, input.plan ?? null, JSON.stringify(input.features ?? []), prefix, input.provider,
+    await hashKey(key), input.sourceId, input.product, email, input.subscriptionId ?? null,
+    paidInt, input.maxMachines ?? 3, input.plan ?? null, JSON.stringify(input.features ?? []), prefix, input.provider,
   ).first<{ id: number }>();
 
   if (row) {
     await recordEvent(env, {
       licenseId: row.id,
       actor: input.provider,
-      event: "license.created",
+      event: paidInt ? "license.created" : "license.canceled",
       details: { provider: input.provider, product: input.product, plan: input.plan ?? null },
     });
   }
   return { id: row?.id, key };
 }
 
-async function revokeBySource(env: Env, provider: string, sourceId: string, reason: string) {
+async function revokeBySource(env: Env, provider: string, sourceId: string, reason: "refunded" | "canceled" | "disputed" | "dispute_won") {
+  if (reason === "disputed") {
+    const row = await env.DB.prepare(
+      "UPDATE licenses SET suspended = 1 WHERE source_id = ? OR stripe_subscription = ? RETURNING id",
+    ).bind(sourceId, sourceId).first<{ id: number }>();
+    if (row) await recordEvent(env, { licenseId: row.id, actor: provider, event: "license.disputed", details: { source_id: sourceId } });
+    return;
+  }
+  if (reason === "dispute_won") {
+    const row = await env.DB.prepare(
+      "UPDATE licenses SET suspended = 0 WHERE source_id = ? OR stripe_subscription = ? RETURNING id",
+    ).bind(sourceId, sourceId).first<{ id: number }>();
+    if (row) await recordEvent(env, { licenseId: row.id, actor: provider, event: "license.dispute_won", details: { source_id: sourceId } });
+    return;
+  }
+  const clearFallback = reason === "refunded" ? ", fallback_until = NULL" : "";
   const row = await env.DB.prepare(
-    "UPDATE licenses SET paid = 0, fallback_until = NULL WHERE source_id = ? OR stripe_subscription = ? RETURNING id",
+    `UPDATE licenses SET paid = 0${clearFallback} WHERE source_id = ? OR stripe_subscription = ? RETURNING id`,
   ).bind(sourceId, sourceId).first<{ id: number }>();
   if (row) {
     await recordEvent(env, { licenseId: row.id, actor: provider, event: `license.${reason}`, details: { source_id: sourceId } });
   }
 }
+
+const ACTIVE_SUB_STATUSES = new Set(["active", "trialing", "on_trial", "past_due"]);
 
 export const providerWebhooks = new Hono<{ Bindings: Env }>();
 
@@ -112,8 +136,12 @@ providerWebhooks.post("/polar", async (c) => {
 
   switch (event.type) {
     case "order.created":
+    case "order.paid":
     case "subscription.created":
     case "subscription.active":
+    case "subscription.updated": {
+      const status = typeof d.status === "string" ? d.status.toLowerCase() : "active";
+      const isPaid = event.type.startsWith("order.") ? true : ACTIVE_SUB_STATUSES.has(status);
       if (product) {
         await upsertProviderLicense(c.env, {
           provider: "polar",
@@ -125,9 +153,13 @@ providerWebhooks.post("/polar", async (c) => {
           maxMachines: Number(meta.max_machines) || 3,
           prefix: meta.key_prefix ?? null,
           subscriptionId: d.subscription_id ? `polar:${d.subscription_id}` : null,
+          paid: isPaid,
         });
+      } else if (!isPaid) {
+        await revokeBySource(c.env, "polar", `polar:${externalId}`, "canceled");
       }
       break;
+    }
     case "subscription.revoked":
     case "subscription.canceled":
     case "order.refunded":
@@ -152,14 +184,19 @@ providerWebhooks.post("/paddle", async (c) => {
   const priceCustom = items[0]?.price?.custom_data ?? {};
   const product = custom.license_product ?? priceCustom.license_product;
   const email = (d.customer as { email?: string } | undefined)?.email ?? custom.email ?? null;
-  const externalId = String(d.subscription_id ?? d.id ?? "");
+  const externalId = String(d.subscription_id ?? d.transaction_id ?? d.id ?? "");
 
   if (!externalId) return c.json({ received: true });
 
   switch (event.event_type) {
     case "transaction.completed":
+    case "transaction.paid":
     case "subscription.activated":
     case "subscription.updated":
+    case "subscription.resumed":
+    case "subscription.past_due": {
+      const status = typeof d.status === "string" ? d.status.toLowerCase() : "active";
+      const isPaid = event.event_type.startsWith("transaction.") ? true : ACTIVE_SUB_STATUSES.has(status);
       if (product) {
         const perUnit = Number(priceCustom.max_machines ?? custom.max_machines ?? 3) || 3;
         const qty = items[0]?.quantity ?? 1;
@@ -173,13 +210,22 @@ providerWebhooks.post("/paddle", async (c) => {
           maxMachines: perUnit * Math.max(1, qty),
           prefix: priceCustom.key_prefix ?? custom.key_prefix ?? null,
           subscriptionId: d.subscription_id ? `paddle:${d.subscription_id}` : null,
+          paid: isPaid,
         });
+      } else if (!isPaid) {
+        await revokeBySource(c.env, "paddle", `paddle:${externalId}`, "canceled");
       }
       break;
+    }
     case "subscription.canceled":
-    case "adjustment.created":
-      await revokeBySource(c.env, "paddle", `paddle:${externalId}`, event.event_type === "adjustment.created" ? "refunded" : "canceled");
+    case "subscription.paused":
+      await revokeBySource(c.env, "paddle", `paddle:${externalId}`, "canceled");
       break;
+    case "adjustment.created": {
+      const action = typeof d.action === "string" ? d.action.toLowerCase() : "refund";
+      await revokeBySource(c.env, "paddle", `paddle:${externalId}`, action === "chargeback" ? "disputed" : "refunded");
+      break;
+    }
   }
   return c.json({ received: true });
 });
@@ -210,6 +256,9 @@ providerWebhooks.post("/lemonsqueezy", async (c) => {
     case "order_created":
     case "subscription_created":
     case "subscription_updated":
+    case "subscription_resumed": {
+      const status = typeof attrs.status === "string" ? attrs.status.toLowerCase() : "active";
+      const isPaid = eventName === "order_created" ? true : ACTIVE_SUB_STATUSES.has(status);
       if (product) {
         await upsertProviderLicense(c.env, {
           provider: "lemonsqueezy",
@@ -220,12 +269,17 @@ providerWebhooks.post("/lemonsqueezy", async (c) => {
           features: (custom.license_features ?? "").split(",").map((s) => s.trim()).filter(Boolean),
           maxMachines: Number(custom.max_machines) || 3,
           prefix: custom.key_prefix ?? null,
+          paid: isPaid,
         });
+      } else if (!isPaid) {
+        await revokeBySource(c.env, "lemonsqueezy", `lemonsqueezy:${externalId}`, "canceled");
       }
       break;
+    }
     case "order_refunded":
     case "subscription_cancelled":
     case "subscription_expired":
+    case "subscription_paused":
       await revokeBySource(c.env, "lemonsqueezy", `lemonsqueezy:${externalId}`, eventName === "order_refunded" ? "refunded" : "canceled");
       break;
   }
@@ -251,9 +305,14 @@ providerWebhooks.post("/gumroad", async (c) => {
   const product = strField("product_permalink") || strField("product_name").toLowerCase().replace(/\s+/g, "-");
   if (!saleId) return c.json({ received: true });
 
-  const refunded = strField("refunded") === "true" || strField("disputed") === "true" || strField("cancelled") === "true";
-  if (refunded) {
-    await revokeBySource(c.env, "gumroad", `gumroad:${saleId}`, strField("refunded") === "true" ? "refunded" : "canceled");
+  if (strField("dispute_won") === "true") {
+    await revokeBySource(c.env, "gumroad", `gumroad:${saleId}`, "dispute_won");
+  } else if (strField("disputed") === "true") {
+    await revokeBySource(c.env, "gumroad", `gumroad:${saleId}`, "disputed");
+  } else if (strField("refunded") === "true") {
+    await revokeBySource(c.env, "gumroad", `gumroad:${saleId}`, "refunded");
+  } else if (strField("cancelled") === "true" || strField("ended") === "true") {
+    await revokeBySource(c.env, "gumroad", `gumroad:${saleId}`, "canceled");
   } else if (product) {
     await upsertProviderLicense(c.env, {
       provider: "gumroad",

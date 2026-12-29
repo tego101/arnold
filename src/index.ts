@@ -8,6 +8,7 @@ import { brandOf, brandPage } from "./brand";
 import { checkGeoAnomaly, edgeCachedJson, enforceRateLimit, geoFromRequest, handleScheduled, trackMetric, verifyCfAccessJwt, verifyTurnstile } from "./cf";
 import { b64url, deriveKey, hashKey, normalizePrefix, publicJwks, secretEquals, sha256, signJwt } from "./crypto";
 import { checkRateLimit, hmacHex, isSafeExternalUrl, recordEvent, sendWebhook } from "./events";
+import claimPage from "./claim.html";
 import devicePage from "./device.html";
 import homePage from "./home.html";
 import demoPage from "./demo.html";
@@ -529,6 +530,55 @@ app.get("/v1/badge/:product", async (c) => {
 const turnstileError = (c: C) => fail(c, 403, "turnstile_failed",
   turnstileSiteKey(c.env) ? "Human verification failed" : "The human check isn't finished being set up: TURNSTILE_SITE_KEY is missing");
 
+// Self-serve key delivery for Polar, Paddle, Lemon Squeezy, Gumroad, and GitHub Sponsors
+app.get("/claim", (c) => {
+  const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  c.header("Referrer-Policy", "no-referrer");
+  c.header("Cache-Control", "no-store");
+  c.header("Content-Security-Policy",
+    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
+  return c.html(brandPage(claimPage, c.env, nonce));
+});
+
+const CLAIM_PROVIDERS: Record<string, string> = {
+  polar: "polar",
+  paddle: "paddle",
+  lemonsqueezy: "lemonsqueezy",
+  gumroad: "gumroad",
+  github_sponsors: "github",
+};
+
+app.post("/v1/claim", async (c) => {
+  const body = await readBody(c);
+  const provider = str(body.provider, 32)?.toLowerCase() ?? "";
+  const orderId = str(body.order_id, 200);
+  const email = str(body.email, 200)?.toLowerCase();
+  const prefix = CLAIM_PROVIDERS[provider];
+  if (!prefix || !orderId || !email) {
+    return fail(c, 400, "bad_request", "provider, order_id, and email are required");
+  }
+  const sourceId = `${prefix}:${provider === "github_sponsors" ? orderId.toLowerCase() : orderId}`;
+  const lic = await c.env.DB.prepare(
+    `SELECT * FROM licenses
+     WHERE (source_id = ?1 OR stripe_subscription = ?1)
+       AND lower(coalesce(email, '')) = ?2
+       AND paid = 1 AND suspended = 0`,
+  ).bind(sourceId, email).first<License>();
+  if (!lic) {
+    return fail(c, 404, "not_found", "No active license found for that order ID and email");
+  }
+  const key = await deriveKey(c.env.KEY_SECRET, lic.source_id, lic.key_version, lic.key_prefix);
+  return c.json({
+    key,
+    product: lic.product,
+    plan: lic.plan,
+    mode: lic.mode,
+    max_machines: lic.max_machines,
+    features: parseFeaturesJson(lic.features),
+    expires_at: lic.expires_at,
+  });
+});
+
 // Self-serve voucher / promo code redemption UI & API
 app.get("/redeem", (c) => {
   if (portalOff(c)) return c.notFound();
@@ -611,7 +661,7 @@ app.use("/v1/*", async (c, next) => {
   c.header("Cache-Control", "no-store");
   const configured = c.env.RATE_LIMIT_PER_MIN !== undefined ? Number(c.env.RATE_LIMIT_PER_MIN) : DEFAULT_RATE_LIMIT;
   if (!Number.isFinite(configured) || configured <= 0) return next();
-  const limit = (c.req.path === "/v1/trial" || c.req.path === "/v1/demo/issue") ? Math.min(configured, 10)
+  const limit = (c.req.path === "/v1/trial" || c.req.path === "/v1/demo/issue" || c.req.path === "/v1/claim") ? Math.min(configured, 10)
     : c.req.path.startsWith("/v1/portal/") ? Math.min(configured, 30)
     : configured;
   const rl = await enforceRateLimit(c.env, `${c.req.path}:${clientIp(c)}`, limit, 60);

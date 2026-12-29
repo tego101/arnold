@@ -74,5 +74,8 @@ Arnold also accepts signed webhooks from Merchant-of-Record and indie billing pr
 | **Paddle** | `https://licenses.example.com/webhook/paddle` | `PADDLE_WEBHOOK_SECRET` |
 | **Lemon Squeezy** | `https://licenses.example.com/webhook/lemonsqueezy` | `LEMONSQUEEZY_WEBHOOK_SECRET` |
 | **Gumroad** | `https://licenses.example.com/webhook/gumroad` | `GUMROAD_SELLER_ID`, optional `GUMROAD_WEBHOOK_TOKEN` |
+| **GitHub Sponsors** | `https://licenses.example.com/webhook/github-sponsors` | `GITHUB_SPONSORS_WEBHOOK_SECRET`, optional `GITHUB_SPONSORS_PRODUCT` |
 
-Pass `license_product` (and optionally `license_plan`, `license_features`, `max_machines`, `key_prefix`) in the provider's product/price metadata or `custom_data`. Refunds and subscription cancellations automatically revoke the license.
+Pass `license_product` (and optionally `license_plan`, `license_features`, `max_machines`, `key_prefix`) in the provider's product/price metadata or `custom_data`. Refunds, disputes/chargebacks, pauses, and subscription cancellations automatically update or revoke the license.
+
+Buyers retrieve their license key at `https://licenses.example.com/claim` (or redirect them directly after checkout to `/claim?provider=polar&id={ORDER_ID}&email={EMAIL}`), which verifies their order ID and purchase email before displaying the key.

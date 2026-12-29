@@ -68,6 +68,12 @@
   .machine div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
   .dim { color: var(--dim); }
+  .push { margin-right: auto; }
+  .grow { flex: 1; }
+  .head-row { margin-bottom: 10px; }
+  .sub-row { margin-top: 12px; }
+  .proof-code { display: block; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; font: 12px var(--mono); word-break: break-all; user-select: all; margin-bottom: 14px; }
+  .deep-link { text-decoration: none; color: var(--accent); border-color: var(--accent); }
   /* The lettering is dark brown, so dark mode gives it a thin light outline. */
   .logo { display: block; }
   @media (prefers-color-scheme: dark) { .logo { filter: drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2) drop-shadow(0 0 .7px #fff3e2); } }
@@ -91,15 +97,15 @@
   </section>
 
   <section id="details" hidden>
-    <div class="row" style="margin-bottom:10px">
-      <h2 id="p-title" style="margin:0 auto 0 0"></h2>
-      <a id="deep-link" class="badge" style="text-decoration:none;color:var(--accent);border-color:var(--accent)" hidden>Open in App →</a>
+    <div class="row head-row">
+      <h2 id="p-title" class="push"></h2>
+      <a id="deep-link" class="badge deep-link" hidden>Open in App →</a>
       <button id="proof-btn" type="button">Compliance proof</button>
       <button id="billing-btn" class="primary" hidden>Manage billing</button>
     </div>
-    <div id="proof-box" hidden style="margin-bottom:14px">
-      <p class="dim" style="margin:0 0 6px">Signed B2B compliance certificate (safe to share with auditors — contains no secret key):</p>
-      <code id="proof-out" style="display:block;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:10px;font:12px var(--mono);word-break:break-all;user-select:all"></code>
+    <div id="proof-box" hidden>
+      <p class="dim">Signed B2B compliance certificate (safe to share with auditors — contains no secret key):</p>
+      <code id="proof-out" class="proof-code"></code>
     </div>
     <div id="p-badges"></div>
     <div class="meta" id="p-meta"></div>
@@ -121,13 +127,13 @@
     <div id="team-box" hidden>
       <h3 id="s-title">Team sub-keys</h3>
       <div class="list" id="s-list"></div>
-      <div class="row" style="margin-top:12px">
-        <input id="sub-email" type="email" placeholder="teammate@company.com" style="flex:1">
+      <div class="row sub-row">
+        <input id="sub-email" class="grow" type="email" placeholder="teammate@company.com">
         <button class="primary" id="sub-add">Issue sub-key</button>
       </div>
-      <div id="sub-new" hidden style="margin-top:12px">
-        <p class="dim" style="margin:0 0 6px">Share this member sub-key now (won't be shown again):</p>
-        <code id="sub-key" style="display:block;padding:10px 12px;background:var(--surface);border:1px solid var(--line);border-radius:10px;font:14px var(--mono);user-select:all"></code>
+      <div id="sub-new" hidden class="sub-row">
+        <p class="dim">Share this member sub-key now (won't be shown again):</p>
+        <code id="sub-key" class="proof-code"></code>
       </div>
     </div>
   </section>
