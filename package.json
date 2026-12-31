@@ -1,6 +1,6 @@
 {
   "name": "arnold",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "A software licensing server for Cloudflare Workers and D1",
   "bin": {
     "arnold": "bin/arnold.mjs"

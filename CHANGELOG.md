@@ -4,6 +4,8 @@ What changed in each version of Arnold. Versions follow [Semantic Versioning](ht
 
 ## Unreleased
 
+## 2.1.0 - 2026-12-31
+
 ### Upgrading
 
 - From 2.0.0, run `npm run db:migrate` and then `npm run deploy`.
