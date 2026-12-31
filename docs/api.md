@@ -8,7 +8,7 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 
 | Endpoint | Body / Auth | Returns |
 |---|---|---|
-| `POST /v1/activate` | `key`, `product`, `machine_id` (anything but `*`), optional `name`, `domain` | `token`, `expires_at`, `mode`, `plan`, `features`, `fallback_until` |
+| `POST /v1/activate` | `key`, `product`, `machine_id` (anything but `*`), optional `name`, `domain`, `replace_machine_id`, `burst` | `token`, `expires_at`, `mode`, `plan`, `features`, `fallback_until` |
 | `POST /v1/refresh` / `/v1/heartbeat` | `key`, `product`, `machine_id` | Fresh `token`, `expires_at`, and claims metadata |
 | `POST /v1/deactivate` / `/v1/release` | `key`, `product`, `machine_id` | `ok` |
 | `POST /v1/trial` | `product`, `machine_id`, optional `email`, `name` | `key`, `token`, `expires_at`, `mode`, `plan`, `features` |
@@ -26,8 +26,9 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `GET /v1/health` | | Health check and D1 latency (`{ ok, db_ms, version }`) |
 | `GET /v1/badge/:product` | | Dynamic flat SVG latest-release badge for READMEs |
 | `GET /redeem` & `POST /v1/redeem` | `code`, `email`, optional `turnstile_token` | Redeem a voucher/promo code for a real license key |
-| `GET /device` & `POST /v1/device/start` | `product`, `machine_id`, optional `name` | RFC 8628-style device-flow activation (`device_code`, `user_code`, `verification_url`) |
-| `POST /v1/device/approve` / `/v1/device/poll` | `user_code` + `key` / `device_code` | Approve device in browser; app polls to claim its signed JWT |
+| `GET /claim` & `POST /v1/claim` | `provider` (`polar`, `paddle`, `lemonsqueezy`, `gumroad`), `order_id`, `email`, optional `turnstile_token` | The buyer's `key`, if the order ID and email match |
+| `GET /device` & `POST /v1/device/start` | `product`, `machine_id` (anything but `*`), optional `name` | RFC 8628-style device-flow activation (`device_code`, `user_code`, `verification_url`) |
+| `POST /v1/device/approve` / `/v1/device/poll` | `user_code` + `key` / `device_code` | Approve the device in a browser; the app polls for its signed token. Follows the same seat, swap and active-day limits as `/v1/activate` |
 | `GET /v1/revocations` | | Edge-cached anonymous 16-hex SHA-256 hashes of revoked license IDs (zero-phone-home) |
 | `POST /v1/portal/proof` & `POST /v1/verify-proof` | `key` / `proof` | Issue and verify signed B2B compliance certificates without exposing secret keys |
 | `GET /` & `GET /portal` | | Home page ([your choice](branding.md)) & self-service customer portal UI |
@@ -38,7 +39,7 @@ Send JSON. Errors look like `{ "error": "limit_reached", "message": "..." }`.
 | `POST /v1/portal/subkeys/revoke` | `key`, `subkey_id` | Revokes a member sub-key (`ok`) |
 | `POST /v1/portal/offline-file` | `key`, `machine_id` | Generates a signed machine-bound `.lic` file for `offline`-mode licenses. The machine keeps its seat until the file expires; only an admin can free it sooner |
 
-Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `offline_locked`, `turnstile_failed`, `domain_not_allowed`, `swap_limit_reached`, `invalid_voucher`, `platform_required`.
+Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `suspended`, `not_paid`, `expired`, `unknown_price`, `trials_disabled`, `trial_used`, `no_billing`, `quota_exceeded`, `rate_limited`, `payload_too_large`, `subkey_forbidden`, `not_offline_license`, `offline_locked`, `turnstile_failed`, `domain_not_allowed`, `swap_limit_reached`, `invalid_voucher`, `platform_required`, `active_days_exhausted`, `invalid_code`, `expired_code`, `access_denied`, `invalid_proof`, `not_found`.
 
 ## Billing webhooks
 
@@ -59,7 +60,7 @@ Send `Authorization: Bearer <ADMIN_TOKEN>`. Paths start with `/<ADMIN_PATH>`.
 |---|---|
 | `GET /admin/api/licenses?q=&mode=&before=` | Search by email, product, plan, Stripe customer or full key; filter by mode |
 | `GET /admin/api/licenses/export.csv` | Export filtered licenses as CSV |
-| `POST /admin/api/licenses` | Create one: `product`, optional `email`, `mode`, `plan`, `key_prefix`, `features`, `quotas`, `max_machines`, `lease_seconds`, `stale_days`, `evict_lru`, `expires_at`, `fallback_until`, `notes` |
+| `POST /admin/api/licenses` | Create one: `product`, optional `email`, `mode`, `plan`, `key_prefix`, `features`, `quotas`, `max_machines`, `lease_seconds`, `stale_days`, `evict_lru`, `burst_seats`, `active_days_total`, `expires_at`, `fallback_until`, `notes` |
 | `POST /admin/api/licenses/bulk` | Batch-generate 1–200 license keys |
 | `GET /admin/api/licenses/:id` | Details, key, active machines (with geo), metered usage, and recent audit log |
 | `PATCH /admin/api/licenses/:id` | Edit licensing settings, entitlements, quotas, expiry, suspension, notes |

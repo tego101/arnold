@@ -17,4 +17,5 @@ npm run dev             # local Wrangler dev server
 - Keep runtime dependencies minimal and compatible with Cloudflare Workers (`nodejs_compat`).
 - Never require paid Cloudflare add-ons (Durable Objects, paid KV/Queues) for core functionality.
 - All schema changes must be additive SQL migrations under `migrations/`.
-- Add tests in `test/api.test.mjs` or `test/ai.test.mjs` for new endpoints and behavior.
+- Add tests under `test/` for new endpoints and behavior.
+- Anything that puts a machine on a license must go through `takeSeat` in `src/index.ts`, so every seat limit applies.

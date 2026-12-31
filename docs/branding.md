@@ -58,7 +58,7 @@ To run just the API and the admin page:
 { "vars": { "HOME_PAGE": "off", "PORTAL": "off" } }
 ```
 
-`PORTAL: "off"` removes the customer portal and its API, and the voucher page. Your own page can still redeem codes with `POST /v1/redeem`. Customers then can't free up a machine themselves unless your app does it with `/v1/deactivate`.
+`PORTAL: "off"` removes the customer portal and its API, and the voucher, key pickup and device pages. Your own pages can still use `POST /v1/redeem`, `/v1/claim` and `/v1/device/approve`. Customers then can't free up a machine themselves unless your app does it with `/v1/deactivate`.
 
 ## The admin address
 
@@ -79,3 +79,11 @@ Your customers don't see these, but developers might:
 - The client libraries have Arnold in some of their names.
 
 Arnold is [MIT licensed](../LICENSE), so you can use it under your own name. If you redistribute the code itself, keep the license file with it.
+
+## Open your app from the portal
+
+Add `APP_SCHEMES` to `vars` in `deploy.json`, then run `npm run deploy`. The portal then shows an **Open in App** button for that product. The value is JSON inside a string:
+
+```json
+{ "vars": { "APP_SCHEMES": "{\"my-app\":\"myapp://activate?key={KEY}\"}" } }
+```

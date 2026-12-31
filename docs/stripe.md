@@ -64,7 +64,7 @@ Your app starts a trial with `POST /v1/trial`, one per machine. The app picks it
 - A full refund ends a one-time license and revokes perpetual fallback. A partial refund doesn't.
 - No email service is required: customers get their key on `/success` and manage machines or billing at `/portal`.
 
-## Other billing providers
+## Other stores (experimental)
 
 Arnold also accepts signed webhooks from Merchant-of-Record and indie billing providers. Put the provider's secret in `.prod.vars` and run `npm run secrets`:
 
@@ -76,6 +76,16 @@ Arnold also accepts signed webhooks from Merchant-of-Record and indie billing pr
 | **Gumroad** | `https://licenses.example.com/webhook/gumroad` | `GUMROAD_SELLER_ID`, optional `GUMROAD_WEBHOOK_TOKEN` |
 | **GitHub Sponsors** | `https://licenses.example.com/webhook/github-sponsors` | `GITHUB_SPONSORS_WEBHOOK_SECRET`, optional `GITHUB_SPONSORS_PRODUCT` |
 
-Pass `license_product` (and optionally `license_plan`, `license_features`, `max_machines`, `key_prefix`) in the provider's product/price metadata or `custom_data`. Refunds, disputes/chargebacks, pauses, and subscription cancellations automatically update or revoke the license.
+Pass `license_product` (and optionally `license_plan`, `license_features`, `max_machines`, `key_prefix`) in the provider's product/price metadata or `custom_data`. Refunds, chargebacks, pauses and cancellations update the license when the store's webhook uses the same ID as the purchase.
 
-Buyers retrieve their license key at `https://licenses.example.com/claim` (or redirect them directly after checkout to `/claim?provider=polar&id={ORDER_ID}&email={EMAIL}`), which verifies their order ID and purchase email before displaying the key.
+### Giving buyers their key
+
+Buyers from Polar, Paddle, Lemon Squeezy and Gumroad get their key at `https://licenses.example.com/claim`, with their order ID and purchase email. You can also send them there after checkout with `/claim?provider=polar&id={ORDER_ID}&email={EMAIL}`. The page turns off with `PORTAL: "off"`.
+
+GitHub sponsors can't use this page, because their username and email are often public and anyone could enter them. Copy the key from the admin page and send it to them.
+
+### Known limits
+
+- **Not tested with real stores.** The tests use made-up webhooks. Make a test purchase and a refund before you sell.
+- **Lemon Squeezy subscriptions** send an order and a subscription, and each creates its own license. Canceling the subscription doesn't end the order's license. Subscribe the webhook to one kind of event only.
+- **Gumroad** doesn't sign its webhooks. Set `GUMROAD_WEBHOOK_TOKEN`, or anyone who knows your seller ID can create licenses.

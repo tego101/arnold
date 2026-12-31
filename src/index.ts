@@ -79,6 +79,7 @@ type C = Context<{ Bindings: Env }>;
 
 const VALID_MODES = new Set<LicenseMode>(["node_locked", "floating", "trial", "offline"]);
 const DEFAULT_LEASE_SECONDS = 900; // 15 minutes for floating seats
+const BURST_SECONDS = 300; // a burst seat for an AI agent or CI job
 const DEFAULT_RATE_LIMIT = 120;
 
 const app = new Hono<{ Bindings: Env }>();
@@ -406,6 +407,7 @@ app.post("/v1/verify-proof", async (c) => {
 
 // RFC 8628-style Device-Flow Activation (zero key typing for CLIs, TUIs, SSH, and desktop apps)
 app.get("/device", (c) => {
+  if (portalOff(c)) return c.notFound();
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
   c.header("Referrer-Policy", "no-referrer");
   c.header("Content-Security-Policy",
@@ -419,6 +421,7 @@ app.post("/v1/device/start", async (c) => {
   const machine = str(body.machine_id);
   const name = str(body.name);
   if (!product || !machine) return fail(c, 400, "bad_request", "product and machine_id are required");
+  if (machine === ANY_MACHINE) return anyMachineError(c);
 
   const deviceCode = b64url(crypto.getRandomValues(new Uint8Array(24)));
   const rawUser = b64url(crypto.getRandomValues(new Uint8Array(6))).toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 7).padEnd(7, "7");
@@ -464,21 +467,10 @@ app.post("/v1/device/approve", async (c) => {
   const state = accessState(c, license);
   if ("error" in state) return state.error;
 
-  await cleanupActivations(c.env.DB, license);
-  const leaseExpiresAt = license.mode === "floating" ? now() + (license.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null;
-  const geo = geoFromRequest(c.req.raw);
-  const seat = await c.env.DB.prepare(
-    `INSERT INTO activations (license_id, machine_id, name, expires_at, country, city, asn)
-     SELECT l.id, ?2, ?3, ?4, ?5, ?6, ?7 FROM licenses l
-     WHERE l.id = ?1
-       AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id AND is_burst = 0) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
-         OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
-     ON CONFLICT (license_id, machine_id) DO UPDATE SET last_seen = unixepoch(), expires_at = excluded.expires_at
-     RETURNING license_id`,
-  ).bind(license.id, dc.machine_id, dc.name, leaseExpiresAt, geo.country, geo.city, geo.asn).first();
-  if (!seat) return fail(c, 409, "limit_reached", `This license is already active on ${license.max_machines} machine(s)`);
+  const taken = await takeSeat(c, license, dc.machine_id, dc.name);
+  if ("error" in taken) return taken.error;
 
-  const issued = await issueToken(c, license, dc.machine_id, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, productOverride: dc.product });
+  const issued = await issueToken(c, taken.license, dc.machine_id, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, productOverride: dc.product });
   await c.env.DB.prepare("UPDATE device_codes SET status = 'approved', license_id = ?, token = ? WHERE id = ?")
     .bind(license.id, issued.token, dc.id).run();
   await recordEvent(c.env, {
@@ -530,26 +522,29 @@ app.get("/v1/badge/:product", async (c) => {
 const turnstileError = (c: C) => fail(c, 403, "turnstile_failed",
   turnstileSiteKey(c.env) ? "Human verification failed" : "The human check isn't finished being set up: TURNSTILE_SITE_KEY is missing");
 
-// Self-serve key delivery for Polar, Paddle, Lemon Squeezy, Gumroad, and GitHub Sponsors
+// Self-serve key delivery for Polar, Paddle, Lemon Squeezy and Gumroad
 app.get("/claim", (c) => {
+  if (portalOff(c)) return c.notFound();
   const nonce = b64url(crypto.getRandomValues(new Uint8Array(16)));
-  c.header("Referrer-Policy", "no-referrer");
+  const human = turnstileCsp(c.env);
   c.header("Cache-Control", "no-store");
+  c.header("Referrer-Policy", "no-referrer");
   c.header("Content-Security-Policy",
-    `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
-  return c.html(brandPage(claimPage, c.env, nonce));
+    `default-src 'none'; script-src 'nonce-${nonce}'${human.script};${human.frame} style-src 'nonce-${nonce}'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`);
+  return c.html(withTurnstile(brandPage(claimPage, c.env, nonce), c.env, nonce, "claim"));
 });
 
+// Not GitHub Sponsors: a sponsor's username and email are often public, so they prove nothing.
 const CLAIM_PROVIDERS: Record<string, string> = {
   polar: "polar",
   paddle: "paddle",
   lemonsqueezy: "lemonsqueezy",
   gumroad: "gumroad",
-  github_sponsors: "github",
 };
 
 app.post("/v1/claim", async (c) => {
   const body = await readBody(c);
+  if (!(await verifyTurnstile(c.env, str(body.turnstile_token, 2048), clientIp(c), "claim"))) return turnstileError(c);
   const provider = str(body.provider, 32)?.toLowerCase() ?? "";
   const orderId = str(body.order_id, 200);
   const email = str(body.email, 200)?.toLowerCase();
@@ -557,7 +552,7 @@ app.post("/v1/claim", async (c) => {
   if (!prefix || !orderId || !email) {
     return fail(c, 400, "bad_request", "provider, order_id, and email are required");
   }
-  const sourceId = `${prefix}:${provider === "github_sponsors" ? orderId.toLowerCase() : orderId}`;
+  const sourceId = `${prefix}:${orderId}`;
   const lic = await c.env.DB.prepare(
     `SELECT * FROM licenses
      WHERE (source_id = ?1 OR stripe_subscription = ?1)
@@ -699,13 +694,14 @@ const ANY_MACHINE = "*";
 const anyMachineError = (c: C) => fail(c, 400, "bad_request", 'machine_id can\'t be "*"');
 
 /** Frees a machine's seat, unless it holds an offline file that still works. Returns an error, or null. */
-async function freeSeat(c: C, licenseId: number, machine: string, actor: "client" | "customer") {
+async function freeSeat(c: C, licenseId: number, machine: string, actor: "client" | "customer", replacedBy?: string) {
   const res = await c.env.DB.prepare(
     "DELETE FROM activations WHERE license_id = ? AND machine_id = ? AND COALESCE(offline_until, 0) <= unixepoch()",
   ).bind(licenseId, machine).run();
   if (res.meta.changes) {
     await recordEvent(c.env, {
-      licenseId, actor, event: "license.deactivated", details: { machine_id: machine },
+      licenseId, actor, event: "license.deactivated",
+      details: { machine_id: machine, ...(replacedBy ? { replaced_by: replacedBy } : {}) },
     }, execCtx(c));
     return null;
   }
@@ -783,7 +779,7 @@ async function issueToken(c: C, l: License, machine: string, opts: { fallbackOnl
     exp = Math.min(exp, iat + DEMO_TOKEN_TTL);
   }
   if (opts.burst) {
-    exp = Math.min(exp, iat + 300); // 5-minute AI/CI burst lease
+    exp = Math.min(exp, iat + BURST_SECONDS); // AI/CI burst lease
   }
   // Active-days time-bank: cap token to end of current UTC day so offline use doesn't stretch 1 day into 14.
   let activeDaysRemaining: number | undefined;
@@ -855,66 +851,49 @@ async function consumeActiveDay(c: C, l: License): Promise<{ error: Response } |
   return { error: fail(c, 403, "active_days_exhausted", "All purchased active days have been used") };
 }
 
-app.post("/v1/activate", async (c) => {
-  const rawBody = await readBody(c);
-  const r = await licenseRequest(c, rawBody);
-  if (r.error) return r.error;
-  const state = accessState(c, r.license);
-  if ("error" in state) return state.error;
-
-  const dayCheck = await consumeActiveDay(c, r.license);
-  if ("error" in dayCheck) return dayCheck.error;
+/**
+ * Puts a machine on a license, for every way an app can sign in. Applies active days, the swap limit and
+ * the seat limits. A burst seat never counts as a normal one: that machine needs a free seat like any other.
+ */
+async function takeSeat(c: C, l: License, machine: string, name: string | null, opts: { burst?: boolean; replace?: string | null } = {}): Promise<{ error: Response } | { license: License }> {
+  const dayCheck = await consumeActiveDay(c, l);
+  if ("error" in dayCheck) return dayCheck;
   const lic = dayCheck.license;
 
   await cleanupActivations(c.env.DB, lic);
 
   // Smart Seat Handoff: allow the app to swap out a specific existing machine in 1 click.
-  const replaceId = str(rawBody.replace_machine_id);
-  if (replaceId && replaceId !== r.machine) {
-    const del = await c.env.DB.prepare("DELETE FROM activations WHERE license_id = ? AND machine_id = ?")
-      .bind(lic.id, replaceId).run();
-    if (del.meta.changes) {
-      await recordEvent(c.env, {
-        licenseId: lic.id, actor: "client", event: "license.deactivated",
-        details: { machine_id: replaceId, replaced_by: r.machine },
-      }, execCtx(c));
-    }
+  if (opts.replace && opts.replace !== machine) {
+    const locked = await freeSeat(c, lic.id, opts.replace, "client", machine);
+    if (locked) return { error: locked };
   }
 
   // Anti-seat-cycling cap: block activating a brand-new machine if monthly deactivation swaps exceed max_swaps_per_month.
   if (lic.max_swaps_per_month) {
     const alreadyActive = await c.env.DB.prepare("SELECT 1 FROM activations WHERE license_id = ? AND machine_id = ?")
-      .bind(lic.id, r.machine).first();
+      .bind(lic.id, machine).first();
     if (!alreadyActive) {
       const swaps = await c.env.DB.prepare(
         "SELECT COUNT(*) AS n FROM audit_logs WHERE license_id = ? AND event = 'license.deactivated' AND created_at >= unixepoch() - 2592000",
       ).bind(lic.id).first<{ n: number }>();
       if ((swaps?.n ?? 0) >= lic.max_swaps_per_month) {
-        return fail(c, 429, "swap_limit_reached", `Monthly machine swap limit (${lic.max_swaps_per_month}) reached`);
+        return { error: fail(c, 429, "swap_limit_reached", `Monthly machine swap limit (${lic.max_swaps_per_month}) reached`) };
       }
     }
   }
 
-  const isBurst = rawBody.burst === true && lic.burst_seats > 0;
-
-  if (!isBurst && lic.evict_lru && lic.max_machines > 0) {
+  if (!opts.burst && lic.evict_lru && lic.max_machines > 0) {
     await c.env.DB.prepare(
       `DELETE FROM activations
        WHERE license_id = ?1 AND is_burst = 0
-         AND NOT EXISTS (SELECT 1 FROM activations WHERE license_id = ?1 AND machine_id = ?2)
+         AND NOT EXISTS (SELECT 1 FROM activations WHERE license_id = ?1 AND machine_id = ?2 AND is_burst = 0)
          AND (SELECT COUNT(*) FROM activations WHERE license_id = ?1 AND is_burst = 0) >= ?3
          AND machine_id = (SELECT machine_id FROM activations WHERE license_id = ?1 AND is_burst = 0 AND COALESCE(offline_until, 0) <= unixepoch() ORDER BY last_seen ASC, created_at ASC LIMIT 1)`,
-    ).bind(lic.id, r.machine, lic.max_machines).run();
+    ).bind(lic.id, machine, lic.max_machines).run();
   }
 
-  const leaseExpiresAt = isBurst
-    ? now() + 300
-    : lic.mode === "floating"
-      ? now() + (lic.lease_seconds ?? DEFAULT_LEASE_SECONDS)
-      : null;
   const geo = geoFromRequest(c.req.raw);
-
-  const seat = isBurst
+  const seat = opts.burst
     ? await c.env.DB.prepare(
         `INSERT INTO activations (license_id, machine_id, name, expires_at, country, city, asn, is_burst)
          SELECT l.id, ?2, ?3, ?4, ?5, ?6, ?7, 1 FROM licenses l
@@ -922,38 +901,53 @@ app.post("/v1/activate", async (c) => {
            AND ((SELECT COUNT(*) FROM activations WHERE license_id = l.id AND is_burst = 1) < l.burst_seats
              OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
          ON CONFLICT (license_id, machine_id)
-           DO UPDATE SET last_seen = unixepoch(), expires_at = excluded.expires_at
+           DO UPDATE SET last_seen = unixepoch(), expires_at = CASE WHEN is_burst = 1 THEN excluded.expires_at ELSE expires_at END
          RETURNING license_id`,
-      ).bind(lic.id, r.machine, r.name ?? "Burst agent", leaseExpiresAt, geo.country, geo.city, geo.asn).first()
+      ).bind(lic.id, machine, name ?? "Burst agent", now() + BURST_SECONDS, geo.country, geo.city, geo.asn).first()
     : await c.env.DB.prepare(
         `INSERT INTO activations (license_id, machine_id, name, expires_at, country, city, asn, is_burst)
          SELECT l.id, ?2, ?3, ?4, ?5, ?6, ?7, 0 FROM licenses l
          WHERE l.id = ?1
            AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id AND is_burst = 0) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
-             OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
+             OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2 AND is_burst = 0))
          ON CONFLICT (license_id, machine_id)
-           DO UPDATE SET last_seen = unixepoch(), name = COALESCE(excluded.name, name), expires_at = excluded.expires_at,
+           DO UPDATE SET last_seen = unixepoch(), name = COALESCE(excluded.name, name), expires_at = excluded.expires_at, is_burst = 0,
                          country = COALESCE(excluded.country, country), city = COALESCE(excluded.city, city), asn = COALESCE(excluded.asn, asn)
          RETURNING license_id`,
-      ).bind(lic.id, r.machine, r.name, leaseExpiresAt, geo.country, geo.city, geo.asn).first();
+      ).bind(lic.id, machine, name, lic.mode === "floating" ? now() + (lic.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null,
+        geo.country, geo.city, geo.asn).first();
 
   if (!seat) {
     const { results: activeMachines } = await c.env.DB.prepare(
       "SELECT machine_id, name, last_seen, country, city FROM activations WHERE license_id = ? AND is_burst = 0 ORDER BY last_seen ASC",
     ).bind(lic.id).all();
-    return c.json({
+    return { error: c.json({
       error: "limit_reached",
       message: `This license is already active on ${lic.max_machines} machine(s)`,
       active_machines: activeMachines,
-    }, 409);
+    }, 409) };
   }
-  trackMetric(c.env, isBurst ? "burst_activate" : "activate", lic.product, geo.country);
+  trackMetric(c.env, opts.burst ? "burst_activate" : "activate", lic.product, geo.country);
   await checkGeoAnomaly(c.env, lic.id, geo, execCtx(c));
+  return { license: lic };
+}
+
+app.post("/v1/activate", async (c) => {
+  const rawBody = await readBody(c);
+  const r = await licenseRequest(c, rawBody);
+  if (r.error) return r.error;
+  const state = accessState(c, r.license);
+  if ("error" in state) return state.error;
+
+  const isBurst = rawBody.burst === true && r.license.burst_seats > 0;
+  const taken = await takeSeat(c, r.license, r.machine, r.name, { burst: isBurst, replace: str(rawBody.replace_machine_id) });
+  if ("error" in taken) return taken.error;
+
   await recordEvent(c.env, {
-    licenseId: lic.id, actor: "client", event: "license.activated",
-    details: { machine_id: r.machine, name: r.name, country: geo.country, ...(isBurst ? { burst: true } : {}) },
+    licenseId: r.license.id, actor: "client", event: "license.activated",
+    details: { machine_id: r.machine, name: r.name, country: geoFromRequest(c.req.raw).country, ...(isBurst ? { burst: true } : {}) },
   }, execCtx(c));
-  return c.json(await issueToken(c, lic, r.machine, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, burst: isBurst, productOverride: r.product }));
+  return c.json(await issueToken(c, taken.license, r.machine, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, burst: isBurst, productOverride: r.product }));
 });
 
 async function handleRefresh(c: C) {
@@ -970,10 +964,10 @@ async function handleRefresh(c: C) {
 
   const leaseExpiresAt = lic.mode === "floating" ? now() + (lic.lease_seconds ?? DEFAULT_LEASE_SECONDS) : null;
   const seat = await c.env.DB.prepare(
-    "UPDATE activations SET last_seen = unixepoch(), expires_at = ?3 WHERE license_id = ?1 AND machine_id = ?2 RETURNING license_id",
-  ).bind(lic.id, r.machine, leaseExpiresAt).first();
+    "UPDATE activations SET last_seen = unixepoch(), expires_at = CASE WHEN is_burst = 1 THEN ?4 ELSE ?3 END WHERE license_id = ?1 AND machine_id = ?2 RETURNING is_burst",
+  ).bind(lic.id, r.machine, leaseExpiresAt, now() + BURST_SECONDS).first<{ is_burst: number }>();
   if (!seat) return fail(c, 403, "not_activated", "This machine is not activated");
-  return c.json(await issueToken(c, lic, r.machine, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, productOverride: r.product }));
+  return c.json(await issueToken(c, lic, r.machine, { fallbackOnly: state.fallbackOnly, inGrace: state.inGrace, burst: seat.is_burst === 1, productOverride: r.product }));
 }
 
 app.post("/v1/refresh", handleRefresh);
@@ -1359,10 +1353,10 @@ app.post("/v1/portal/offline-file", async (c) => {
     `INSERT INTO activations (license_id, machine_id, name, offline_until)
      SELECT l.id, ?2, ?3, ?4 FROM licenses l
      WHERE l.id = ?1
-       AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
-         OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2))
+       AND (((SELECT COUNT(*) FROM activations WHERE license_id = l.id AND is_burst = 0) + (SELECT COUNT(*) FROM licenses WHERE parent_id = l.id)) < l.max_machines
+         OR EXISTS (SELECT 1 FROM activations WHERE license_id = l.id AND machine_id = ?2 AND is_burst = 0))
      ON CONFLICT (license_id, machine_id)
-       DO UPDATE SET last_seen = unixepoch(), offline_until = MAX(COALESCE(offline_until, 0), excluded.offline_until)
+       DO UPDATE SET last_seen = unixepoch(), is_burst = 0, offline_until = MAX(COALESCE(offline_until, 0), excluded.offline_until)
      RETURNING license_id`,
   ).bind(license.id, machine, str(body.name) ?? "Offline machine", issued.expires_at).first();
   if (!seat) return fail(c, 409, "limit_reached", `This license is already active on ${license.max_machines} machine(s)`);

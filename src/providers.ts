@@ -355,7 +355,7 @@ providerWebhooks.post("/github-sponsors", async (c) => {
       provider: "github_sponsors",
       sourceId,
       product,
-      email: payload.sponsorship?.sponsor?.email ?? `${login}@users.noreply.github.com`,
+      email: payload.sponsorship?.sponsor?.email ?? null,
       plan: tierName,
       features: ["sponsor"],
       maxMachines: 3,

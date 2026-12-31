@@ -11,6 +11,7 @@ fn shared_tokens() {
             machine_id: data["machine_id"].as_str().unwrap(),
             release_date: case["release_date"].as_i64(),
             feature: case["feature"].as_str(),
+            last_seen: None,
         });
         assert_eq!(result.is_ok(), case["valid"].as_bool().unwrap(), "{}", case["name"]);
     }

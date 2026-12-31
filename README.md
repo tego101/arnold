@@ -25,12 +25,14 @@ Stripe handles the payments. Arnold handles the keys.
 
 You built an app and want to sell it. Arnold issues a key when someone pays, limits how many machines it works on, and lets your app check it **without an internet connection**. You own the server, the data and the signing key.
 
-- **Paid for by Stripe (or any MoR):** Stripe, Polar.sh, Paddle, Lemon Squeezy, Gumroad, and GitHub Sponsors webhooks turn purchases, subscriptions, and sponsorships into license keys — handling refunds, disputes, and cancellations automatically. Buyers on non-Stripe providers retrieve their key at `/claim`.
-- **Every common (and uncommon) license type:** per machine, floating seats, AI-agent burst seats, Active-Days time-bank licenses, free trials, team keys, several products on one key, locked to a domain, or fully offline.
-- **Zero-friction activation:** RFC 8628-style Device-Flow codes at `/device` (no key typing in CLIs), Smart Seat Handoff (`replace_machine_id` on `409`), and one-click deep-link activation (`APP_SCHEMES`).
-- **Plans, features and quotas:** sell Basic and Pro from one app, with feature flags signed into the license, monthly/lifetime usage limits, and drop-in MCP tool monetization (`guardMcpTool`).
-- **Promo codes & B2B proofs:** customers trade a voucher for a license at `/redeem`, or generate signed B2B compliance certificates in `/portal` without sharing their secret key.
-- **Privacy-first:** anonymous zero-phone-home revocation feed (`/v1/revocations`) alongside standard online refresh.
+- **Paid for by Stripe:** a purchase or subscription becomes a license key. Refunds, disputes and cancellations update it for you.
+- **Other stores (experimental):** Polar, Paddle, Lemon Squeezy, Gumroad and GitHub Sponsors can create licenses too. [Read the limits](docs/stripe.md#other-stores-experimental) before you sell with them.
+- **Every common license type:** per machine, floating seats, free trials, team keys, several products on one key, locked to a domain, or fully offline. There are also 5-minute burst seats for AI agents and CI jobs, and licenses sold by days of use.
+- **Easy activation:** approve a command-line app with a short code at `/device`, swap out an old machine in one step, or open your app straight from the portal.
+- **Plans, features and quotas:** sell Basic and Pro from one app, with feature flags signed into the license and monthly or lifetime usage limits. You can also charge for your own MCP tools.
+- **Promo codes:** customers trade a voucher for a license at `/redeem`.
+- **Proof of license:** customers can give an auditor a signed certificate without sharing their key.
+- **Private:** apps can check a public list of ended licenses (`/v1/revocations`) without sending anything about the customer.
 - **Control when you need it:** grace periods, limits on swapping machines, license transfers, bulk keys and CSV export.
 - **Perpetual fallback:** canceled subscribers can keep the versions they paid for.
 - **Updates for your app:** feeds for Tauri, Electron and Sparkle, with downloads only for licensed customers.
@@ -101,16 +103,26 @@ if (hasFeature(license, "export")) enableExport();
 
 Then keep the token fresh:
 
-- **Per machine:** call `refresh` about once a day and save the new token. On `409 limit_reached`, the response includes `active_machines` so your app can pass `replace_machine_id` to swap out an old machine in one click.
-- **Floating & burst seats:** call `heartbeat` before the lease runs out (15 minutes by default) and `release` when the app closes. Pass `burst: true` on `activate` to claim a 5-minute ephemeral burst seat for parallel AI agents or CI jobs.
-- **Active-Days time-bank:** set `active_days_total` on a license to deduct 1 day only on UTC dates the app is actually opened.
-- **Device-Flow (no key typing):** call `startDeviceFlow` → show the short code and `/device` link → poll `pollDeviceFlow` until the user approves it on their phone or browser.
-- **Zero-phone-home revocations:** fetch the anonymous list at `/v1/revocations` and check `isRevoked(license, list)` offline without sending user or machine data.
-- **Monetize your own MCP server:** wrap any MCP tool handler with `guardMcpTool({ server, publicKey, product, feature, metric }, handler)` from [clients/js/license.mjs](clients/js/license.mjs).
+- **Per machine:** call `refresh` about once a day and save the new token. On `409 limit_reached`, the response lists `active_machines`. Send `activate` again with `replace_machine_id` to swap one out. A machine with an offline file that still works can't be swapped out (`409 offline_locked`).
+- **Floating:** call `heartbeat` before the lease runs out (15 minutes by default) and `release` when the app closes.
 - **Server unreachable, or a 5xx error:** carry on with the saved token until it expires, after 14 days by default.
 - **A 403 or 404:** the license has ended.
 
 A canceled license can keep working offline until its last token expires.
+
+### More ways to use it
+
+The functions named here are in the [JavaScript client](clients/js/license.mjs). From other languages, call the [API](docs/api.md) directly.
+
+- **Sign in with a short code:** call `startDeviceFlow`, show the code and link, then call `pollDeviceFlow` until the customer approves it in a browser. It follows the same seat limits as `activate`.
+- **Burst seats:** set `burst_seats` on a license, then send `burst: true` to `activate`. The seat lasts 5 minutes, and `refresh` renews it. To stay longer, the machine needs a free normal seat.
+- **Days of use:** set `active_days_total` on a license. Each UTC day the app goes online to activate or refresh uses one, however many machines it's on.
+- **Check while running:** `createGuard` checks the license on a timer and refreshes it in the background.
+- **Clock turned back:** save the latest time your app has seen and pass it to `verify` as `lastSeen`. The JavaScript, Go, Python and Rust clients support this.
+- **Ended licenses:** fetch `/v1/revocations` and pass it to `isRevoked`.
+- **Charge for an MCP tool:** wrap its handler with `guardMcpTool`.
+
+Set `burst_seats` and `active_days_total` through the [admin API](docs/api.md#admin-api). They aren't on the admin page yet.
 
 For computers that never go online, use an **offline** license. The customer downloads a `.lic` file for one machine ID, and it works until the license expires, or for 10 years if it never does. You can't take a file back, so that machine keeps its seat until the file expires. Only you can free it sooner, on the admin page.
 
@@ -140,7 +152,7 @@ Approval happens inside Arnold, so an AI app set to auto-approve can't skip it. 
 
 ![The customer portal, showing a Pro license, its features and two active machines](docs/images/portal.png)
 
-Customers sign in with their license key. They can see their plan and machines, free up an old machine, download offline files, generate a signed B2B compliance proof (without sharing their secret key), click a deep link (`APP_SCHEMES`) to activate their app directly, and open Stripe to manage billing.
+Customers sign in with their license key. They can see their plan and machines, free up an old machine, download offline files, get a signed proof of license for an auditor, and open Stripe to manage billing. You can also add a button that [opens your app with the key filled in](docs/branding.md#open-your-app-from-the-portal).
 
 On a license with several seats, the owner can give each teammate their own key and revoke it later, instead of sharing one key.
 
@@ -168,7 +180,7 @@ You can also connect these, which all have a free tier:
 
 - **R2:** store app downloads and a nightly list of your licenses. The list isn't a full backup.
 - **Cloudflare Access:** sign in to the admin page with Google or GitHub.
-- **Turnstile:** keep bots off the portal and voucher page.
+- **Turnstile:** keep bots off the portal, voucher and key pickup pages.
 - **Rate Limiting and Analytics Engine:** for busier servers.
 
 See [docs/cloudflare.md](docs/cloudflare.md).

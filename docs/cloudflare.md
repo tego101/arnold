@@ -35,13 +35,13 @@ Bind an Analytics Engine dataset as `ANALYTICS` to record non-blocking metrics f
 
 ### 4. Cloudflare Turnstile (`TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY`)
 
-Keeps bots off the customer portal and the voucher page. Most visitors never see it.
+Keeps bots off the customer portal, the voucher page and the key pickup page. Most visitors never see it.
 
 1. Create a widget in the Cloudflare dashboard under **Turnstile**, with your server's address as its hostname.
 2. Add `"TURNSTILE_SITE_KEY": "..."` to `vars` in `deploy.json`, then run `npm run deploy`.
 3. Add `TURNSTILE_SECRET_KEY=...` to `.prod.vars`, then run `npm run secrets`.
 
-Do them in that order. With only the secret key, customers can't sign in. If you call `/v1/portal/license` or `/v1/redeem` from your own page, send a fresh token as `turnstile_token` each time, with the action `portal` or `redeem`.
+Do them in that order. With only the secret key, customers can't sign in. If you call `/v1/portal/license`, `/v1/redeem` or `/v1/claim` from your own page, send a fresh token as `turnstile_token` each time, with the action `portal`, `redeem` or `claim`.
 
 ### 5. Cloudflare Access / Zero Trust SSO (`CF_ACCESS_TEAM` + `CF_ACCESS_AUD`)
 

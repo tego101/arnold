@@ -57,7 +57,7 @@
 
   <section id="form-sec">
     <h2>Retrieve your license key</h2>
-    <p class="dim" style="margin:0">Bought via Polar, Paddle, Lemon Squeezy, Gumroad, or GitHub Sponsors? Enter your order ID (or GitHub username) and email to view your key.</p>
+    <p class="dim" style="margin:0">Bought via Polar, Paddle, Lemon Squeezy or Gumroad? Enter your order ID and email to view your key.</p>
     <form id="f">
       <label>Provider
         <select id="provider">
@@ -65,10 +65,9 @@
           <option value="paddle">Paddle</option>
           <option value="lemonsqueezy">Lemon Squeezy</option>
           <option value="gumroad">Gumroad</option>
-          <option value="github_sponsors">GitHub Sponsors</option>
         </select>
       </label>
-      <label>Order / Subscription ID (or GitHub username) <input id="order" placeholder="ord_123456" autocomplete="off" spellcheck="false" style="font-family:var(--mono)" required></label>
+      <label>Order / Subscription ID <input id="order" placeholder="ord_123456" autocomplete="off" spellcheck="false" style="font-family:var(--mono)" required></label>
       <label>Purchase email <input id="email" type="email" placeholder="you@example.com" required></label>
       <button class="primary">Show my key</button>
     </form>
@@ -81,6 +80,7 @@
     <code id="key"></code>
     <p>Save this key somewhere safe. <a id="portal-link" href="/portal" style="color:var(--accent);font-weight:600">Open in Customer Portal →</a></p>
   </section>
+  <!-- human check -->
 </main>
 <script type="module" nonce="__NONCE__">
 const $ = (id) => document.getElementById(id);
@@ -93,6 +93,7 @@ $("email").onblur = () => { $("email").value = $("email").value.trim().toLowerCa
 async function claim() {
   $("err").textContent = "";
   try {
+    const turnstile_token = await humanToken();
     const r = await fetch("/v1/claim", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -100,6 +101,7 @@ async function claim() {
         provider: $("provider").value,
         order_id: $("order").value.trim(),
         email: $("email").value.trim(),
+        turnstile_token,
       }),
     });
     const d = await r.json().catch(() => ({ message: "Unexpected response" }));
