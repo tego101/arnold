@@ -12,6 +12,7 @@
 Stripe handles the payments. Arnold handles the keys.
 
 [![CI](https://github.com/tego101/arnold/actions/workflows/ci.yml/badge.svg)](https://github.com/tego101/arnold/actions/workflows/ci.yml)
+[![Version](https://img.shields.io/github/v/tag/tego101/arnold?label=version&color=0a5c40)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-0a5c40.svg)](LICENSE)
 [![Live Demo](https://img.shields.io/badge/demo-arnold.tego.dev-111210.svg)](https://arnold.tego.dev/demo)
 
@@ -115,14 +116,12 @@ A canceled license can keep working offline until its last token expires.
 The functions named here are in the [JavaScript client](clients/js/license.mjs). From other languages, call the [API](docs/api.md) directly.
 
 - **Sign in with a short code:** call `startDeviceFlow`, show the code and link, then call `pollDeviceFlow` until the customer approves it in a browser. It follows the same seat limits as `activate`.
-- **Burst seats:** set `burst_seats` on a license, then send `burst: true` to `activate`. The seat lasts 5 minutes, and `refresh` renews it. To stay longer, the machine needs a free normal seat.
-- **Days of use:** set `active_days_total` on a license. Each UTC day the app goes online to activate or refresh uses one, however many machines it's on.
+- **Burst seats:** set **Burst seats** on a license, then send `burst: true` to `activate`. The seat lasts 5 minutes, and `refresh` renews it. To stay longer, the machine needs a free normal seat.
+- **Days of use:** set **Days of use** on a license. Each UTC day the app goes online to activate or refresh uses one, however many machines it's on.
 - **Check while running:** `createGuard` checks the license on a timer and refreshes it in the background.
 - **Clock turned back:** save the latest time your app has seen and pass it to `verify` as `lastSeen`. The JavaScript, Go, Python and Rust clients support this.
 - **Ended licenses:** fetch `/v1/revocations` and pass it to `isRevoked`.
 - **Charge for an MCP tool:** wrap its handler with `guardMcpTool`.
-
-Set `burst_seats` and `active_days_total` through the [admin API](docs/api.md#admin-api). They aren't on the admin page yet.
 
 For computers that never go online, use an **offline** license. The customer downloads a `.lic` file for one machine ID, and it works until the license expires, or for 10 years if it never does. You can't take a file back, so that machine keeps its seat until the file expires. Only you can free it sooner, on the admin page.
 
@@ -221,6 +220,8 @@ No client-side check can stop someone who is willing to modify your app. Arnold 
 ```sh
 git pull && npm install && npm run db:migrate && npm run deploy
 ```
+
+Read the [changelog](CHANGELOG.md) first: anything you need to do is listed under **Upgrading**. Your server shows its version at `/v1/health`.
 
 Your settings live in `deploy.json`, `.prod.vars` and `branding/`. Git ignores all three, so updating never touches them.
 

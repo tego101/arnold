@@ -219,6 +219,10 @@
       <label>Grace period (days) <input name="grace_days" type="number" min="0" max="365" step="1" placeholder="0"></label>
       <label>Max machine swaps / 30d <input name="max_swaps_per_month" type="number" min="1" step="1" placeholder="Unlimited"></label>
     </div>
+    <div class="two">
+      <label>Burst seats (5 minutes each) <input name="burst_seats" type="number" min="0" max="100" step="1" placeholder="0"></label>
+      <label>Days of use <input name="active_days_total" type="number" min="1" step="1" placeholder="Unlimited"></label>
+    </div>
     <label>Notes <textarea name="notes" rows="2" maxlength="2000"></textarea></label>
     <p role="alert" id="d-error"></p>
     <div class="row">
@@ -470,6 +474,8 @@ function fill(l) {
   F.allowed_domains.value = (l?.allowed_domains ?? []).join(", ");
   F.grace_days.value = l?.grace_days ?? 0;
   F.max_swaps_per_month.value = l?.max_swaps_per_month ?? "";
+  F.burst_seats.value = l?.burst_seats ?? 0;
+  F.active_days_total.value = l?.active_days_total ?? "";
   F.notes.value = l?.notes ?? "";
   $("d-save").textContent = isNew ? "Create license" : "Save changes";
   $("d-transfer").hidden = isNew;
@@ -536,6 +542,8 @@ form.onsubmit = (e) => {
     allowed_domains: F.allowed_domains.value.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
     grace_days: F.grace_days.value ? F.grace_days.valueAsNumber : 0,
     max_swaps_per_month: F.max_swaps_per_month.value ? F.max_swaps_per_month.valueAsNumber : null,
+    burst_seats: F.burst_seats.value ? F.burst_seats.valueAsNumber : 0,
+    active_days_total: F.active_days_total.value ? F.active_days_total.valueAsNumber : null,
     notes: F.notes.value,
     expires_at: F.expires.value ? Date.parse(F.expires.value + "T23:59:59Z") / 1000 : null,
     fallback_until: F.fallback.value ? Date.parse(F.fallback.value + "T23:59:59Z") / 1000 : null,

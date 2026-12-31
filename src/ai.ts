@@ -1,3 +1,4 @@
+import { version } from "../package.json";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { Hono } from "hono";
 import * as z from "zod";
@@ -46,7 +47,7 @@ const tidy = (row: Record<string, unknown>) => ({
 });
 
 function buildServer(env: Env, token: Token) {
-  const server = new McpServer({ name: "arnold", version: "2.0.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "arnold", version }, { instructions: INSTRUCTIONS });
   const id = z.number().int().positive();
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 

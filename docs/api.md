@@ -49,7 +49,7 @@ Error codes: `bad_request`, `invalid_key`, `limit_reached`, `not_activated`, `su
 | `POST /webhook/polar` | Polar.sh | Standard Webhooks HMAC-SHA256 (`POLAR_WEBHOOK_SECRET`) |
 | `POST /webhook/paddle` | Paddle | `Paddle-Signature` HMAC-SHA256 (`PADDLE_WEBHOOK_SECRET`) |
 | `POST /webhook/lemonsqueezy` | Lemon Squeezy | `X-Signature` HMAC-SHA256 (`LEMONSQUEEZY_WEBHOOK_SECRET`) |
-| `POST /webhook/gumroad` | Gumroad | `seller_id` (`GUMROAD_SELLER_ID`) + optional `GUMROAD_WEBHOOK_TOKEN` |
+| `POST /webhook/gumroad` | Gumroad | `GUMROAD_SELLER_ID`, and `?token=` (`GUMROAD_WEBHOOK_TOKEN`) or `X-Gumroad-Signature` (`GUMROAD_SIGNING_SECRET`) |
 | `POST /webhook/github-sponsors` | GitHub Sponsors | `X-Hub-Signature-256` (`GITHUB_SPONSORS_WEBHOOK_SECRET`) |
 
 ## Admin API

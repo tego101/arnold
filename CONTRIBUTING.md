@@ -19,3 +19,13 @@ npm run dev             # local Wrangler dev server
 - All schema changes must be additive SQL migrations under `migrations/`.
 - Add tests under `test/` for new endpoints and behavior.
 - Anything that puts a machine on a license must go through `takeSeat` in `src/index.ts`, so every seat limit applies.
+- Add a line to `## Unreleased` in `CHANGELOG.md` for anything a user would notice.
+
+## Releasing
+
+Versions follow [Semantic Versioning](https://semver.org): a fix is `2.1.1`, a new feature is `2.2.0`, and anything that breaks an app or a setup is `3.0.0`. Features marked experimental can change in any release.
+
+```sh
+npm run release -- 2.2.0      # moves "Unreleased" to 2.2.0, sets the version, commits and tags
+git push origin main v2.2.0   # GitHub then publishes the release with those notes
+```

@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { html, raw } from "hono/html";
 import Stripe from "stripe";
+import { version } from "../package.json";
 import adminPage from "./admin.html";
 import { aiAdmin, mcp } from "./ai";
 import { brandOf, brandPage } from "./brand";
@@ -33,6 +34,7 @@ export interface Env {
   LEMONSQUEEZY_WEBHOOK_SECRET?: string;
   GUMROAD_SELLER_ID?: string;
   GUMROAD_WEBHOOK_TOKEN?: string;
+  GUMROAD_SIGNING_SECRET?: string;
   GITHUB_SPONSORS_WEBHOOK_SECRET?: string;
   GITHUB_SPONSORS_PRODUCT?: string;
   APP_SCHEMES?: string; // Optional JSON map: { "my-app": "myapp://activate?key={KEY}" }
@@ -363,7 +365,7 @@ app.get("/v1/openapi.json", (c) =>
 app.get("/v1/health", async (c) => {
   const start = Date.now();
   await c.env.DB.prepare("SELECT 1").first();
-  return c.json({ ok: true, db_ms: Date.now() - start, version: "2.0.0" });
+  return c.json({ ok: true, db_ms: Date.now() - start, version });
 });
 
 // Zero-phone-home anonymous revocation feed (16-hex SHA-256 hashes of revoked license IDs)
@@ -1491,6 +1493,7 @@ const COLUMNS = `l.id, l.product, l.extra_products, l.allowed_domains, l.grace_d
   l.email, l.stripe_customer, l.stripe_subscription, l.suspended, l.paid,
   l.max_machines, l.expires_at, l.notes, l.created_at, l.provider, l.key_prefix, l.parent_id,
   l.mode, l.plan, l.features, l.quotas, l.lease_seconds, l.stale_days, l.evict_lru, l.fallback_until, l.key_version,
+  l.burst_seats, l.active_days_total, l.active_days_used,
   (SELECT COUNT(*) FROM activations a WHERE a.license_id = l.id AND (a.expires_at IS NULL OR a.expires_at > unixepoch())) AS machines`;
 
 function formatAdminLicense(row: Record<string, unknown>) {

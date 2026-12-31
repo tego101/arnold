@@ -73,10 +73,10 @@ Arnold also accepts signed webhooks from Merchant-of-Record and indie billing pr
 | **Polar.sh** | `https://licenses.example.com/webhook/polar` | `POLAR_WEBHOOK_SECRET` |
 | **Paddle** | `https://licenses.example.com/webhook/paddle` | `PADDLE_WEBHOOK_SECRET` |
 | **Lemon Squeezy** | `https://licenses.example.com/webhook/lemonsqueezy` | `LEMONSQUEEZY_WEBHOOK_SECRET` |
-| **Gumroad** | `https://licenses.example.com/webhook/gumroad` | `GUMROAD_SELLER_ID`, optional `GUMROAD_WEBHOOK_TOKEN` |
+| **Gumroad** | `https://licenses.example.com/webhook/gumroad?token=...` | `GUMROAD_SELLER_ID` and `GUMROAD_WEBHOOK_TOKEN`, optional `GUMROAD_SIGNING_SECRET` |
 | **GitHub Sponsors** | `https://licenses.example.com/webhook/github-sponsors` | `GITHUB_SPONSORS_WEBHOOK_SECRET`, optional `GITHUB_SPONSORS_PRODUCT` |
 
-Pass `license_product` (and optionally `license_plan`, `license_features`, `max_machines`, `key_prefix`) in the provider's product/price metadata or `custom_data`. Refunds, chargebacks, pauses and cancellations update the license when the store's webhook uses the same ID as the purchase.
+Pass `license_product` (and optionally `license_plan`, `license_features`, `max_machines`, `key_prefix`) in the provider's product/price metadata or `custom_data`. A canceled subscription keeps working until the end of the period the customer paid for. A full refund ends the license, and a partial refund doesn't.
 
 ### Giving buyers their key
 
@@ -87,5 +87,7 @@ GitHub sponsors can't use this page, because their username and email are often 
 ### Known limits
 
 - **Not tested with real stores.** The tests use made-up webhooks. Make a test purchase and a refund before you sell.
-- **Lemon Squeezy subscriptions** send an order and a subscription, and each creates its own license. Canceling the subscription doesn't end the order's license. Subscribe the webhook to one kind of event only.
-- **Gumroad** doesn't sign its webhooks. Set `GUMROAD_WEBHOOK_TOKEN`, or anyone who knows your seller ID can create licenses.
+- **Paddle** webhooks don't include the buyer's email, which `/claim` needs. Pass it as `email` in `custom_data` at checkout.
+- **Lemon Squeezy** says on its [docs](https://docs.lemonsqueezy.com/help/webhooks/event-types) that it no longer takes new sellers and shuts down on March 31, 2027.
+- **Gumroad** sends only sales to the Ping address in its settings. To hear about refunds, disputes and ended subscriptions, also [subscribe the same address](https://gumroad.com/api) to `refund`, `dispute`, `dispute_won`, `subscription_ended` and `subscription_restarted`. Those aren't signed, so they need `GUMROAD_WEBHOOK_TOKEN`: make up a long random value and put it in the address, as in the table.
+- **On `/claim`,** Polar and Paddle subscribers enter their subscription ID, and Gumroad buyers enter their sale ID. Send them a link with it filled in, because it may not be on their receipt.

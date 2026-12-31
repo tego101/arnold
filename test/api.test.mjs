@@ -582,6 +582,7 @@ test("multi-provider billing webhooks (Polar, Paddle, Lemon Squeezy, Gumroad)", 
       PADDLE_WEBHOOK_SECRET: "paddle-secret",
       LEMONSQUEEZY_WEBHOOK_SECRET: "ls-secret",
       GUMROAD_SELLER_ID: "seller_123",
+      GUMROAD_WEBHOOK_TOKEN: "gum-token",
     },
   });
   try {
@@ -617,7 +618,7 @@ test("multi-provider billing webhooks (Polar, Paddle, Lemon Squeezy, Gumroad)", 
 
     // Gumroad
     const gumBody = new URLSearchParams({ seller_id: "seller_123", sale_id: "sale_1", product_permalink: "gum-app", email: "g@ex.com" });
-    const rGum = await fetch(srv.url + "/webhook/gumroad", { method: "POST", body: gumBody });
+    const rGum = await fetch(srv.url + "/webhook/gumroad?token=gum-token", { method: "POST", body: gumBody });
     assert.equal(rGum.status, 200);
     assert.equal((await srv.admin("?q=gum-app")).json.licenses.length, 1);
 
@@ -648,9 +649,9 @@ test("multi-provider billing webhooks (Polar, Paddle, Lemon Squeezy, Gumroad)", 
     assert.equal((await srv.send("/v1/claim", "POST", { provider: "paddle", order_id: "txn_1", email: "pad@ex.com" })).status, 404);
 
     // Gumroad dispute suspends, dispute_won restores
-    await fetch(srv.url + "/webhook/gumroad", { method: "POST", body: new URLSearchParams({ seller_id: "seller_123", sale_id: "sale_1", disputed: "true" }) });
+    await fetch(srv.url + "/webhook/gumroad?token=gum-token", { method: "POST", body: new URLSearchParams({ seller_id: "seller_123", sale_id: "sale_1", disputed: "true" }) });
     assert.equal((await srv.send("/v1/claim", "POST", { provider: "gumroad", order_id: "sale_1", email: "g@ex.com" })).status, 404);
-    await fetch(srv.url + "/webhook/gumroad", { method: "POST", body: new URLSearchParams({ seller_id: "seller_123", sale_id: "sale_1", dispute_won: "true" }) });
+    await fetch(srv.url + "/webhook/gumroad?token=gum-token", { method: "POST", body: new URLSearchParams({ seller_id: "seller_123", sale_id: "sale_1", dispute_won: "true" }) });
     assert.equal((await srv.send("/v1/claim", "POST", { provider: "gumroad", order_id: "sale_1", email: "g@ex.com" })).status, 200);
 
     // Forged signature rejected

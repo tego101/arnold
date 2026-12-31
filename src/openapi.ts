@@ -1,9 +1,10 @@
+import { version } from "../package.json";
 export function openApiSpec(origin: string, name = "Arnold") {
   return {
     openapi: "3.1.0",
     info: {
       title: `${name} License Server API`,
-      version: "2.0.0",
+      version,
       description:
         "Open-source software licensing server on Cloudflare Workers + D1. Supports node-locked, floating leases, self-serve trials, offline .lic files, feature tiers, perpetual fallback, metered usage quotas, and release gating.",
       license: { name: "MIT" },

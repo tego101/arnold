@@ -1,6 +1,6 @@
 {
   "name": "arnold",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "A software licensing server for Cloudflare Workers and D1",
   "bin": {
     "arnold": "bin/arnold.mjs"
@@ -12,6 +12,7 @@
     "check": "tsc",
     "test": "node --test test/*.test.mjs",
     "db:migrate": "node scripts/cloudflare.mjs migrate",
+    "release": "node scripts/release.mjs",
     "deploy": "node scripts/cloudflare.mjs deploy",
     "setup": "node scripts/cloudflare.mjs setup",
     "secrets": "node scripts/cloudflare.mjs secrets"
